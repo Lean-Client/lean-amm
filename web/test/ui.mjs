@@ -48,6 +48,12 @@ function rpc(method,params) {
     case "getBalance":return ctxValue(12_345_678_901_234);
     case "getMinimumBalanceForRentExemption":return 3000000;
     case "getLatestBlockhash":return ctxValue({blockhash:address(70).toBase58(),lastValidBlockHeight:151});
+    case "simulateTransaction":{
+      const tx=Transaction.from(Buffer.from(params[0],"base64"));
+      assert(tx.signatures.every(s=>s.signature===null));
+      assert.equal(params[1].sigVerify,false);
+      return ctxValue({err:null,logs:[]});
+    }
     default: if (!method.startsWith("get")) writes++; throw Error("Unexpected RPC method");
   }
 }

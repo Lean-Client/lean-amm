@@ -186,6 +186,16 @@ export async function verifyV1(expectedPartialWire,walletSignedWire) {
   return Uint8Array.from(Buffer.concat([actual.message,...actual.signatures]));
 }
 
+// The payer signs first. Never use a temporary signer for an edited packet.
+export async function finishV1(expected,returned,signers) {
+  const a=inspectV1(expected), b=inspectV1(returned);
+  check(a.message.equals(b.message) && a.signatures.every(s=>!s.some(Boolean)) &&
+    b.signatures.slice(1).every(s=>!s.some(Boolean)) &&
+    await signedBy(b.signerKeys[0],b.message,b.signatures[0]),"Wallet changed the launch or returned an invalid signature");
+  const complete=await partialSignV1(returned,signers);
+  return verifyV1(expected,complete);
+}
+
 export function base64V1(wire) {
   inspectV1(wire);
   return Buffer.from(wire).toString("base64");

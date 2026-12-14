@@ -252,12 +252,14 @@ export async function openPoolTx(connection, program, payer, mintA, mintB, fee, 
   return { tx, signers: [poolKey, lpKey], pool: p };
 }
 
-/** Sends a transaction: the extra keypairs sign it, then `sign` (the wallet's, or a keypair's in tests). */
-export async function send(connection, payer, built, sign) {
+/** Browser wallets receive an unsigned packet. Preserve the existing sender
+ * contract for local keypair clients which expect a partially signed packet. */
+export async function send(connection, payer, built, sign, {walletFirst=false}={}) {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
   let packet;
   if (built.wire) {
-    packet = await partialSignV1(stampV1(built.wire,blockhash),built.signers);
+    packet = stampV1(built.wire,blockhash);
+    if (!walletFirst) packet=await partialSignV1(packet,built.signers);
   } else if (built.tx?.version === 0) {
     if (built.signers.length || !built.tx.message.staticAccountKeys[0].equals(payer) ||
         built.tx.message.header.numRequiredSignatures !== 1 || !built.beforeSign)
@@ -268,7 +270,7 @@ export async function send(connection, payer, built, sign) {
   } else {
     built.tx.feePayer = payer;
     built.tx.recentBlockhash = blockhash;
-    if (built.signers.length) built.tx.partialSign(...built.signers);
+    if (built.signers.length && !walletFirst) built.tx.partialSign(...built.signers);
     packet = built.tx;
   }
   const signature = await sign(packet);

@@ -5,11 +5,11 @@ import { setupV2 } from "./v2page.js";
 import { asIpfs, readDocument, imageEditor, link as projectLink, problem as projectProblem, publisher } from "./v2launchArt.js";
 import { uploadHeaders } from "./projectUpload.js";
 import { supportsV1,launchpad } from "./v2launchpad.js";
-import { verifyV1 } from "./v2wire.js";
+import { finishV1 } from "./v2wire.js";
 
 
 import { Buffer } from "buffer";
-import { Connection, PublicKey } from "@solana/web3.js";
+import { Connection, PublicKey, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { getWallets } from "@wallet-standard/app";
 import * as amm from "./amm.js";
 import * as tokens from "./tokens.js";
@@ -144,7 +144,7 @@ function onWallet() {
   Promise.allSettled([refreshBalances(),loadUnstakes(),next.sync(connection,user).then(refreshBalances)]).then(render);
 }
 
-async function walletSign(tx, check, onRejected) {
+async function walletSign(tx, check, onRejected, signers) {
   const versionOne=tx instanceof Uint8Array;
   if (versionOne && !supportsV1(wallet)) throw Error("Use a wallet with Solana v1 transaction support.");
   const bytes = versionOne ? tx.slice() : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
@@ -156,7 +156,18 @@ async function walletSign(tx, check, onRejected) {
     throw e;
   }
   check();
-  const signed=versionOne ? await verifyV1(tx,out.signedTransaction) : tx.version===0 ? await verifyJupiter(tx,out.signedTransaction) : out.signedTransaction;
+  let signed;
+  if (versionOne) signed=await finishV1(tx,out.signedTransaction,signers);
+  else if (tx.version===0) signed=await verifyJupiter(tx,out.signedTransaction);
+  else if (signers.length) {
+    const returned=Transaction.from(out.signedTransaction);
+    if (!Buffer.from(returned.serializeMessage()).equals(Buffer.from(tx.serializeMessage())) ||
+        !returned.signature || !returned.verifySignatures(false) ||
+        returned.signatures.slice(1).some(s=>s.signature))
+      throw Error("The wallet changed the transaction or returned an invalid signature. Nothing was sent.");
+    returned.partialSign(...signers);
+    signed=returned.serialize();
+  } else signed=out.signedTransaction;
   check();
   return connection.sendRawTransaction(signed, { maxRetries: 5, skipPreflight: false, preflightCommitment:"confirmed" });
 }
@@ -908,13 +919,25 @@ async function run(button, label, build, after) {
     check();
     const sig = await amm.send(reader, payer, built, async (tx) => {
       check();
+      // v1 launches, Jupiter quotes and v0 receipts already require their
+      // own simulations. Check ordinary legacy AMM transactions here too.
+      if (tx instanceof Transaction) {
+        busy.querySelector(":scope > span").textContent="Simulating on Solana…";
+        const unsigned=new VersionedTransaction(tx.compileMessage());
+        let result;
+        try { result=await reader.simulateTransaction(unsigned,{commitment:"confirmed",sigVerify:false}); }
+        catch { throw Error("Couldn’t simulate on Solana. Retry in a moment. Nothing was sent."); }
+        if (result?.value?.err!==null) throw Error("Solana rejected the simulation. Refresh your balances and quote. Nothing was sent.");
+        check();
+        built.ensureCurrent?.();
+      }
       button.textContent = "Check your wallet…";
       busy.querySelector(":scope > span").textContent = "Waiting for your wallet to sign";
-      sent = await walletSign(tx, () => { check(); built.ensureCurrent?.(); }, built.onRejected);
+      sent = await walletSign(tx, () => { check(); built.ensureCurrent?.(); }, built.onRejected, built.signers);
       button.textContent = "Confirming…";
       busy.querySelector(":scope > span").textContent = "Waiting for network confirmation";
       return sent;
-    });
+    },{walletFirst:true});
     ok = true;
     toast(label + " confirmed", "", "ok", solscan("tx",sig));
     if (after && payer === user) await after(built);

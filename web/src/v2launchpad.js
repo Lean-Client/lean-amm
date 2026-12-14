@@ -101,10 +101,13 @@ export function launchpad(io,page) {
   const pctLine=(a,b)=>next.pct(a)+" → "+next.pct(b);
   function render() {
     restore();
-    const go=$("lGo"), modern=io.supportsV1, legacy=io.user && !modern;
+    const go=$("lGo"), modern=io.supportsV1 && !$("lLegacy").checked, legacy=io.user && !modern;
     const ready=next.state.status==="ready";
     $("newToken").querySelector(".path-action").textContent=pending?"Check your previous launch →":"Set up an instant pool →";
-    show("lLegacyChoice",legacy && !pending);
+    show("lLegacyChoice",!!io.user && !pending);
+    $("lLegacyChoice").querySelector("p").textContent=io.supportsV1 ?
+      "Using Ledger? Choose two transactions if your device can’t sign v1." :
+      "This wallet needs two transactions to launch.";
     show("lPending",!!pending); show("lInputs",!pending);
     show("lRestore",io.user && !pending);
     show("lLockWarning",!lock());
@@ -200,7 +203,7 @@ export function launchpad(io,page) {
     if(!io.user)return io.connect();
     if (pending) return resume();
     try {
-      const t=terms(),f=io.fields(),image=io.image,hosted=io.hosted,atomic=io.supportsV1;
+      const t=terms(),f=io.fields(),image=io.image,hosted=io.hosted,atomic=io.supportsV1 && !$("lLegacy").checked;
       validate(f);
       expect(atomic||$("lLegacy").checked,"Choose the two-step option first.");
       const priorities=(BigInt(io.priority)*BigInt(LAUNCH_UNITS)+999999n)/1000000n;
@@ -222,7 +225,8 @@ export function launchpad(io,page) {
           t.lock?"I reviewed the quote mint, curve and metadata. I permanently lock all initial liquidity. This cannot be undone.":
           "I reviewed the quote mint, curve and metadata and understand the position holder can withdraw the liquidity.",
         build: async (reader,user,priority)=>{
-          expect(io.supportsV1===atomic,"Wallet capabilities changed. Review again.");
+          expect(atomic ? io.supportsV1 && !$("lLegacy").checked : $("lLegacy").checked,
+            "Signing format changed. Review again.");
           const metadata=await io.launchMetadata(f,image,hosted,user);
           const params={...t,name:f.name,symbol:f.symbol,uri:metadata.uri};
           const built=atomic?await atomicLaunchTx(reader,next.program,user,params,priority):

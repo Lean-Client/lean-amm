@@ -87,6 +87,19 @@ function pageTransaction(base64) {
   return ours && o <= b.length && (!hasV2 || v2Frame(b,signatures,keys,o));
 }
 
+// Permit only unsigned legacy packets already eligible for this page's
+// broadcast path. No extra RPC options or post-simulation account reads.
+function pageSimulation(params) {
+  if (!V2_ENABLED || !Array.isArray(params) || params.length!==2) return false;
+  const [raw,options]=params;
+  if (typeof raw!=="string" || raw.length>1644 || options?.encoding!=="base64" ||
+      options.sigVerify!==false || options.commitment!=="confirmed" || Object.keys(options).length!==3) return false;
+  const b=Buffer.from(raw,"base64"), count=b[0], header=1+64*count;
+  if (!count || count>3 || b.length>1232 || b.toString("base64")!==raw ||
+      b[header]!==count || b.subarray(1,header).some(Boolean)) return false;
+  return pageTransaction(raw);
+}
+
 /** Requests in the last minute, by address: at most 240, of which 10 transactions. (Each instance of
  * this function counts its own; a rate rule in Vercel's firewall counts them all.) */
 const recent = new Map();
@@ -216,7 +229,7 @@ export default async function handler(req, res) {
   if (!ALLOWED.has(method)) return refuse(res, id, `${method} is not passed on here`);
   const ip = clientIp(req);
   if (tooMany(ip, method === "sendTransaction" || method === "simulateTransaction")) return res.status(429).json({ jsonrpc: "2.0", id, error: { code: -32005, message: "too many requests: wait a minute" } });
-  if (method === "simulateTransaction" && !v2Simulation(params,createHash) && !receiptSimulation(params) && !await routedSwap(params,true)) {
+  if (method === "simulateTransaction" && !pageSimulation(params) && !v2Simulation(params,createHash) && !receiptSimulation(params) && !await routedSwap(params,true)) {
     return refuse(res, id, "only approved launch, receipt and swap packets can be simulated");
   }
   if (method === "sendTransaction") {

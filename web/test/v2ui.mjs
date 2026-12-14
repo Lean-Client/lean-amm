@@ -175,6 +175,13 @@ async function startSvm() {
 let wrongChain=false, corrupt=false, owns=true, writes=0, simulations=0, uploads=0, reads=0;
 const errors=[];
 async function simulate([raw,options]) {
+  if (Buffer.from(raw,"base64")[0]!==129) {
+    const tx=Transaction.from(Buffer.from(raw,"base64"));
+    assert(tx.signatures.every(s=>s.signature===null));
+    assert.equal(options.sigVerify,false);
+    assert.equal(options.commitment,"confirmed");
+    return value({err:null,logs:[]});
+  }
   simulations++;
   const packet=inspectV1(Buffer.from(raw,"base64")), ixs=packet.instructions;
   assert(packet.signatures.every(s=>!s.some(Boolean)));
@@ -357,7 +364,8 @@ async function launchForm(atomic) {
   await fill("lDesc","A local browser fixture.");
   await show("img#lPreview");
   assert.equal(await page.evaluate(()=>window.signedUploads),0);
-  assert.equal(await loc("#lLegacyChoice").isVisible(),!atomic);
+  assert(await loc("#lLegacyChoice").isVisible());
+  if(atomic) assert.match(await loc("#lLegacyChoice").innerText(),/Ledger/);
   assert(await loc("#lLock").isChecked());
   if (!atomic) {
     assert(await loc("#lGo").isDisabled());
@@ -449,13 +457,20 @@ try {
   assert.equal(signed.instructions[14].data[0],0);
   assert.equal(signed.instructions[15].data[0],5);
   assert.equal(signed.instructions[5].data.readBigUInt64LE(1),SUPPLY);
-  assert(!signed.signatures[0].some(Boolean)&&signed.signatures.slice(1).every(s=>s.some(Boolean)));
+  assert(signed.signatures.every(s=>!s.some(Boolean)));
   assert.equal(simulations,2);
   assert.equal(uploads,1,"retry should recheck the existing files");
   assert.equal(await page.evaluate(()=>window.signedUploads),1);
   await show("#lInputs");
   assert(!await loc("#lPending").isVisible());
   assert(!await page.evaluate(()=>Object.keys(localStorage).some(k=>k.startsWith("amm.v2.unfinished."))));
+
+  stage="Ledger fallback on a wallet advertising v1";
+  await loc("#lLegacy").check();
+  await review("lGo");
+  const fallback=Transaction.from(await rejected());
+  assert(fallback.signatures.length===2 && fallback.signatures.every(s=>s.signature===null));
+  await loc("#lLegacy").uncheck();
 
   stage="customizable v2 launch price and quote";
   await loc('[data-lquote="USDC"]').click();
@@ -608,7 +623,7 @@ try {
   await view("create"); assert(await loc("#vOpen").isDisabled());
   await view("launch"); await click("newToken");
   assert.match(await text("lNote"),/paused/);
-  assert.equal(count,svm?12:11);
+  assert.equal(count,svm?13:12);
   assert.equal(writes,0);
   assert.deepEqual(errors,[]);
   console.log("V2 offline UI passed with "+(synthetic?"synthetic loader data":"the pinned build")+", "+count+" rejected wallet requests, "+simulations+

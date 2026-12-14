@@ -259,6 +259,18 @@ for (const railway of withServer?[false,true]:[false]) for (const gate of railwa
   assert(!await relay("getGenesisHash",["mainnet-beta"]));
   await sends(txBytes([v1Call]),true);
   await sends(txBytes([plain(TOKEN)]),false);
+  if(!railway){
+    const opts={encoding:"base64",commitment:"confirmed",sigVerify:false};
+    const legacy=txBytes(swap.tx.instructions);
+    const simulate=(wire,c=opts)=>relay("simulateTransaction",[wire.toString("base64"),c]);
+    assert.equal(!!await simulate(legacy),gate);
+    assert(!await simulate(txBytes([plain(TOKEN)])));
+    assert(!await simulate(legacy,{...opts,sigVerify:true}));
+    assert(!await simulate(legacy,{...opts,accounts:{addresses:[String(wallet)]}}));
+    const dirty=Buffer.from(legacy);
+    dirty[1]=1;
+    assert(!await simulate(dirty));
+  }
   await sends(txBytes([plain(TOKEN_2022)]),false);
   await sends(txBytes([plain(p.mintA)]),false);
   await sends(txBytes([v1Call,plain(p.mintA)]),false);
