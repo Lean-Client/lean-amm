@@ -82,11 +82,20 @@ const META = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s";
 const COMPUTE = "ComputeBudget111111111111111111111111111111";
 export const LIGHTHOUSE="L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
 
-// The immutable Lighthouse program uses tags 0 and 1 for memory operations.
-// Restrict swap guards to account, mint, token and clock assertions.
+// Lighthouse serializes its seven LogLevel variants as Borsh ordinals
+// 0..6. In particular 5 and 6 are failure-only modes. Tags 0 and 1
+// modify memory and are never wallet guards. The wallet comparison also
+// requires every target to retain its original privileges.
 export function swapAssertion(data,targets) {
-  return data.length>=4 && data.length<=512 && data[1]<=4 &&
-    (data[0]===15 ? targets.length===0 : [2,3,5,6,7,8,9,10].includes(data[0]) && targets.length===1);
+  if (data.length<4 || data.length>512 || data[1]>6) return false;
+  switch (data[0]) {
+    case 15: return targets.length===0; // Clock
+    case 4: return targets.length===2; // Account delta
+    case 2: case 3: case 5: case 6: // Account data and info
+    case 7: case 8: case 9: case 10: // Mint and token account
+      return targets.length===1;
+    default: return false;
+  }
 }
 // A quote can be any classic SPL mint. The browser verifies the mint and
 // authority snapshot before signing. Bind the same read-only key to all

@@ -181,16 +181,16 @@ const walletConnection={...connection,simulateTransaction:async(...args)=>{
 }};
 const fresh=await buildJupiter(walletConnection,phantom.publicKey,{...q,best:parse(cpRaw)},20000);
 fresh.tx.message.recentBlockhash=key(address(64));
-const walletEdit=(tag)=>{
+const walletEdit=(tag,level=4)=>{
   const draft=TransactionMessage.decompile(fresh.tx.message);
   draft.instructions.push(new TransactionInstruction({programId:new PublicKey(LIGHTHOUSE),
     keys:[{pubkey:phantom.publicKey,isSigner:false,isWritable:false}],
-    data:Buffer.from([tag,...Buffer.from("0403009e18700f000000000403000001000000000000000000","hex")])}));
+    data:Buffer.from([tag,level,...Buffer.from("03009e18700f000000000403000001000000000000000000","hex")])}));
   const signed=new VersionedTransaction(draft.compileToV0Message());
   signed.sign([phantom]);
   return signed;
 };
-const signedSwap=walletEdit(6), submitOptions={encoding:"base64",skipPreflight:false};
+const signedSwap=walletEdit(6,5), submitOptions={encoding:"base64",skipPreflight:false};
 const approved=await verifyJupiter(fresh.tx,signedSwap.serialize());
 assert.deepEqual(approved,signedSwap.serialize());
 assert.deepEqual(simulated.message.serialize(),signedSwap.message.serialize());

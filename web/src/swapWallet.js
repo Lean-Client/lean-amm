@@ -25,9 +25,12 @@ function describe(m,tables) {
     const program=resolve(ix.programIdIndex), accounts=ix.accountKeyIndexes.map(resolve);
     const data=Buffer.from(ix.data);
     if(program===LIGHTHOUSE){
-      check(++assertions<=8 && swapAssertion(data,accounts) &&
+      // Packet size bounds the guard count. A wallet may check several
+      // fields of each account separately, including temporary WSOL.
+      assertions++;
+      check(swapAssertion(data,accounts) &&
         !accounts.some(k=>k===LIGHTHOUSE||k===BUDGET),
-        "Unsupported Lighthouse instruction. Nothing was sent.");
+        `Unsupported Lighthouse instruction (type ${data[0]??"?"}, log ${data[1]??"?"}, ${accounts.length} accounts, ${data.length} bytes). Nothing was sent.`);
     }else if(program===BUDGET){
       const tag=data[0];
       check(!accounts.length && !seen.has(tag) && [2,3,4].includes(tag) && data.length===(tag===3?9:5));

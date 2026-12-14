@@ -140,9 +140,9 @@ const original=sell.tx;
 original.feePayer=payerKey;
 original.recentBlockhash=PublicKey.default.toBase58();
 const reviewed=original.compileMessage();
-const guard=(target=payerKey,tag=6)=>new TransactionInstruction({
+const guard=(target=payerKey,tag=6,level=4)=>new TransactionInstruction({
   programId:new PublicKey(LIGHTHOUSE),keys:[{pubkey:target,isSigner:false,isWritable:false}],
-  data:Buffer.from([tag,...Buffer.from("0403009e18700f000000000403000001000000000000000000","hex")])
+  data:Buffer.from([tag,level,...Buffer.from("03009e18700f000000000403000001000000000000000000","hex")])
 });
 const annotated=[...original.instructions,guard()];
 function returned(ixs,v0=false){
@@ -165,6 +165,20 @@ for(const v0 of [false,true]){
   assert.deepEqual(final.signatures[0],changed.signatures[0]);
   changed.sign(sell.signers);
   assert.deepEqual(final.signatures,changed.signatures);
+}
+// Phantom can use a failure-only log level and include more than eight
+// checks. The temporary native account must co-sign exactly that message.
+for (const level of [5,6]) {
+  const edited=returned([...original.instructions,...Array.from({length:9},()=>guard(payerKey,6,level))],level===6);
+  const final=await finish(edited,{simulate:async (unsigned,{assertions})=>{
+    assert.equal(assertions,9);
+    assert.deepEqual(unsigned.message.serialize(),edited.message.serialize());
+  }});
+  edited.sign(sell.signers);
+  assert.deepEqual(final,edited.serialize());
+}
+for (const extra of [guard(payerKey,6,7),guard(payerKey,6,255),guard(payerKey,4),guard(payerKey,99)]) {
+  await assert.rejects(finish(returned([...annotated,extra]),{simulate:async()=>{}}),/Unsupported Lighthouse.*type/);
 }
 const bad=returned(annotated);
 bad.signatures[0][0]^=1;
