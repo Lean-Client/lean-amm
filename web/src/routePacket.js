@@ -12,6 +12,12 @@ export const JUPITER = new PublicKey("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV
 export const PLACEHOLDER = new PublicKey("LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY");
 const DAMM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 const DLMM = "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+const RAY_CP = "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+const RAY_CL = "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+const RAY_AMM = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
+const RAY_AUTH = "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1";
+const cpAddress = (seed,...keys) => PublicKey.findProgramAddressSync(
+  [Buffer.from(seed),...keys.map(k=>k.toBuffer())],new PublicKey(RAY_CP))[0];
 const WHIRL = "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
 const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const EVENT = "D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf";
@@ -40,7 +46,7 @@ function readSteps(data) {
     // No extra account slices (e.g. arbitrary transfer hooks).
     if (tag === 47) { direction = data[i++]; check(direction <= 1 && data[i++] === 0); }
     else if (tag === 75) { check(data.readUInt32LE(i) === 0); i += 4; }
-    else check(tag === 108 || tag === 38);
+    else check([108,38,46,26,105].includes(tag));
     const bps = data.readUInt16LE(i), src = data[i+2], dst = data[i+3];
     check(bps > 0 && bps <= 10000 && src < dst && dst <= count);
     steps.push({tag, direction, bps, src, dst});
@@ -87,13 +93,26 @@ export function decodeRoute(ix, payer) {
     const {tag,src,dst,direction} = step;
     const mark = cursor, reserved = new Set();
     const at = (i, v) => { expected(mark+i,v); reserved.add(i); };
-    const [x,y,px,py] = tag === 47 ? [6,7,1,2] : tag === 108 ? [7,8,10,11] : [7,8,12,13];
     const from = nodes.get(src);
-    check(from && names[mark+x] !== names[mark+y]);
-    const forward = names[mark+x] === key(from.mint);
-    at(forward?x:y,from.mint);
-    at(forward?px:py,from.program);
-    const next = a[mark+(forward?y:x)];
+    check(from);
+    const classic = tag===26 || tag===105;
+    const [x,y,px,py] = tag===46 ? [11,12,9,10] : tag === 47 ? [6,7,1,2] : tag === 108 ? [7,8,10,11] : [7,8,12,13];
+    let forward, next;
+    if (classic) {
+      // These SPL-only variants carry accounts, not mint addresses. Bind
+      // both ATAs locally. A bridge may only be one of our known mints.
+      check(from.program.equals(TOKEN));
+      const destIndex=mark+(tag===26?5:7);
+      next=nodes.get(dst)?.mint ?? [...MIDS].map(k=>new PublicKey(k))
+        .find(m=>ataOf(authority,m,TOKEN).equals(a[destIndex]));
+      check(next);
+    } else {
+      check(names[mark+x] !== names[mark+y]);
+      forward = names[mark+x] === key(from.mint);
+      at(forward?x:y,from.mint);
+      at(forward?px:py,from.program);
+      next = a[mark+(forward?y:x)];
+    }
     if (!nodes.has(dst)) {
       check(nodes.size === 2 && MIDS.has(key(next)) &&
         !next.equals(input.mint) && !next.equals(output.mint));
@@ -102,10 +121,32 @@ export function decodeRoute(ix, payer) {
       if (!shared) userKeys.add(key(account));
     }
     const to = nodes.get(dst);
-    at(forward?y:x,to.mint);
-    at(forward?py:px,to.program);
+    if(classic) check(to.program.equals(TOKEN));
+    else {
+      at(forward?y:x,to.mint);
+      at(forward?py:px,to.program);
+    }
     const source = ataOf(authority,from.mint,from.program), dest = ataOf(authority,to.mint,to.program);
-    if (tag === 47) {
+    if (tag===46) {
+      check(forward);
+      const pool=a[mark+4];
+      at(0,RAY_CP); at(1,authority); at(2,cpAddress("vault_and_lp_mint_auth_seed"));
+      at(5,source); at(6,dest);
+      at(7,cpAddress("pool_vault",pool,from.mint)); at(8,cpAddress("pool_vault",pool,to.mint));
+      at(13,cpAddress("observation",pool));
+      cursor+=14;
+      step.label="Raydium CP";
+    } else if (tag===105) {
+      at(0,RAY_AMM); at(1,TOKEN); at(3,RAY_AUTH);
+      at(6,source); at(7,dest); at(8,authority);
+      cursor+=9;
+      step.label="Raydium";
+    } else if (tag===26) {
+      at(0,RAY_CL); at(1,authority); at(4,source); at(5,dest); at(9,TOKEN);
+      cursor=names.indexOf(key(JUPITER),mark+10)+1;
+      check(cursor>=mark+12 && cursor<=mark+16);
+      step.label="Raydium CLMM";
+    } else if (tag === 47) {
       check(Boolean(direction) === forward);
       at(0,WHIRL); at(3,MEMO); at(4,authority);
       at(8,forward ? source : dest); at(10,forward ? dest : source);
@@ -127,7 +168,9 @@ export function decodeRoute(ix, payer) {
     }
     check(cursor <= names.length);
     for (let i=mark; i<cursor; i++) check(reserved.has(i-mark) || !userKeys.has(names[i]));
-    step.pool = names[mark+(tag===47 ? 5 : tag===108 ? 2 : 1)];
+    const poolIndex=mark+(tag===47 ? 5 : tag===46 ? 4 : tag===26 ? 3 : tag===108||tag===105 ? 2 : 1);
+    check(ix.keys[poolIndex].isWritable);
+    step.pool = names[poolIndex];
     step.inputMint = key(from.mint);
     step.outputMint = key(to.mint);
     totals.set(src,(totals.get(src) || 0) + step.bps);

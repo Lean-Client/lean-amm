@@ -149,12 +149,64 @@ await assert.rejects(buildJupiter(connection,payer,{...q,min:min-1n},20000));
 await assert.rejects(buildJupiter(connection,payer,{...q,best:parse(raw,Date.now()-31000)},20000));
 await assert.rejects(buildJupiter({...connection,getGenesisHash:async()=>"other"},payer,q,20000));
 
+// Raydium constant product with a Token-2022 output. Check the exact
+// vault and observation accounts on both sides of the public relay.
+const cpProgram=new PublicKey("CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C");
+const pda=(seed,...ks)=>PublicKey.findProgramAddressSync([Buffer.from(seed),...ks.map(k=>k.toBuffer())],cpProgram)[0];
+const cpRaw=structuredClone(raw);
+cpRaw.routePlan[0].swapInfo.label="Raydium CP";
+const cpBytes=Buffer.from(raw.swapInstruction.data,"base64");
+cpBytes[34]=46;
+cpRaw.swapInstruction.data=cpBytes.toString("base64");
+cpRaw.swapInstruction.accounts=raw.swapInstruction.accounts.slice(0,10).concat([
+  cpProgram,PLACEHOLDER,pda("vault_and_lp_mint_auth_seed"),address(51),pool,src,dest,
+  pda("pool_vault",pool,input),pda("pool_vault",pool,output),TOKEN,TOKEN_2022,input,output,pda("observation",pool)
+].map((k,i)=>({pubkey:key(k),isSigner:i===1,isWritable:[4,5,6,7,8,13].includes(i)})));
+const cpRoute=parse(cpRaw);
+assert.equal(cpRoute.label,"Raydium CP");
+const cpBuilt=await buildJupiter(connection,payer,{...q,best:cpRoute},20000);
+assert(await jupiterPacket([bytes(cpBuilt.tx),options],true));
+for(const index of [0,1,2,4,5,6,7,8,9,10,11,12,13]){
+  const bad=structuredClone(cpRaw);
+  bad.swapInstruction.accounts[10+index].pubkey=key(address(57));
+  assert.throws(()=>parse(bad));
+}
+const extra=structuredClone(cpRaw);
+extra.swapInstruction.accounts.push(raw.swapInstruction.accounts[1]);
+assert.throws(()=>parse(extra));
+
+// SPL-only layouts omit the mints in their venue accounts. The payer's
+// input and output ATAs must still correspond to the quoted endpoints.
+const splDest=ataOf(PLACEHOLDER,output,TOKEN);
+for(const [tag,label,accounts,writable] of [
+  [105,"Raydium",["675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",TOKEN,pool,
+    "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",address(29),address(30),src,splDest,PLACEHOLDER],[2,4,5,6,7]],
+  [26,"Raydium CLMM",["CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",PLACEHOLDER,address(27),
+    pool,src,splDest,address(29),address(30),address(31),TOKEN,address(32),JUPITER],[3,4,5,6,7,8,10]],
+]){
+  const candidate=structuredClone(raw);
+  candidate.routePlan[0].swapInfo.label=label;
+  const ix=candidate.swapInstruction, bytes=Buffer.from(ix.data,"base64");
+  bytes[34]=tag;
+  ix.data=bytes.toString("base64");
+  ix.accounts=ix.accounts.slice(0,10).concat(accounts.map((k,i)=>({
+    pubkey:String(k),isSigner:k===PLACEHOLDER,isWritable:writable.includes(i)
+  })));
+  ix.accounts[2].pubkey=key(splDest);
+  ix.accounts[6].pubkey=key(TOKEN);
+  const read=()=>jupiterRoute(candidate,request,{...pair,progOut:TOKEN},Date.now());
+  assert.equal(read().label,label);
+  ix.accounts[10+accounts.indexOf(splDest)].pubkey=key(dest);
+  assert.throws(read);
+}
+
 const fetchOriginal = globalThis.fetch;
 try {
-  let calls=0, dexes;
+  let calls=0, dexes, directOnly;
   globalThis.fetch=async (url,opts)=>{
     calls++;
     const u=new URL(url);dexes=u.searchParams.get("dexes");
+    directOnly=u.searchParams.get("onlyDirectRoutes");
     assert.equal(u.origin+u.pathname,"https://api.jup.ag/swap/v2/build");
     assert.equal(u.searchParams.get("taker"),key(PLACEHOLDER));
     assert.equal(opts.redirect,"error");
@@ -169,6 +221,11 @@ try {
     assert.equal((await post({...body,...change}))[0],400);
   assert.equal(calls,0);
   assert.deepEqual(await post(body),[200,raw]);
+  assert.equal(directOnly,null);
+  assert.equal(dexes,"Raydium CP,Raydium CLMM,Raydium,Meteora DAMM v2,Meteora DLMM,Whirlpool");
+  assert.deepEqual(await post(body,{venue:"direct"}),[200,raw]);
+  assert.equal(directOnly,"true");
+  assert.equal(dexes,"Raydium CP,Raydium CLMM,Raydium,Meteora DAMM v2,Meteora DLMM");
   assert.equal((await post(body,{venue:"custom"}))[0],400);
   assert.deepEqual(await post(body,{venue:"damm"}),[200,raw]);
   assert.equal(dexes,"Meteora DAMM v2");

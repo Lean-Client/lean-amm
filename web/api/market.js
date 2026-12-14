@@ -1,5 +1,5 @@
-// Public, read-only market history. All feeds use fixed upstream queries.
-// No caller-supplied address, RPC method, URL, credential or signed payload.
+// Public, read-only market history. Pool history accepts a Solana address
+// and fixed chart options. Callers cannot supply RPC methods or URLs.
 import { V2_PROGRAM, V2_ENABLED, V2_BUILD_SHA256 } from "../src/v2deployment.js";
 import { POPULAR, dailyFeed } from "../src/dayPrices.js";
 
@@ -266,6 +266,32 @@ const feeds = new Map([
   ["prices", { read:prices, seconds:60 }],
 ]);
 
+// Coalesce chart reads across visitors. Only public Solana pool
+// history, with a fixed origin, fixed page size and chart intervals.
+const intervals = new Map([["60","minute/1"],["300","minute/5"],["900","minute/15"],
+  ["3600","hour/1"],["14400","hour/4"],["86400","day/1"]]);
+const histories = new Map();
+function historyFeed(query) {
+  const {feed,pool,interval,side}=query;
+  if(!isKey(pool)||decode(pool).length!==32)return;
+  const trades=feed==="trades";
+  if(trades ? Object.keys(query).length!==2 :
+    feed!=="candles" || Object.keys(query).length!==4 || !intervals.has(interval) || !["base","quote"].includes(side))return;
+  const [period,aggregate]=intervals.get(interval)?.split("/")||[];
+  const suffix=trades?"trades":"ohlcv/"+period+"?aggregate="+aggregate+"&limit=500&currency=usd&token="+side;
+  const url="https://api.geckoterminal.com/api/v2/networks/solana/pools/"+pool+"/"+suffix;
+  if(!histories.has(url)) {
+    if(histories.size>=48)histories.delete(histories.keys().next().value);
+    histories.set(url,{seconds:trades?24:35,read:async signal=>{
+      const body=await json(url,signal);
+      check(trades ? Array.isArray(body?.data) && body.data.length<=500 :
+        Array.isArray(body?.data?.attributes?.ohlcv_list) && body.data.attributes.ohlcv_list.length<=500);
+      return body;
+    }});
+  }
+  return histories.get(url);
+}
+
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -273,8 +299,9 @@ export default async function handler(req, res) {
     res.setHeader("Allow", "GET");
     return res.status(405).json({ error:"GET required" });
   }
-  const feed = feeds.get(req.query?.feed);
-  if (!feed || Object.keys(req.query).length !== 1) return res.status(400).json({ error:"Unknown feed" });
+  const query=req.query||{};
+  const feed = Object.keys(query).length===1 ? feeds.get(query.feed) : historyFeed(query);
+  if (!feed) return res.status(400).json({ error:"Unknown feed" });
   // Public, fixed mint prices only. The launch pages use this read across hosts.
   if (req.query.feed === "prices") res.setHeader("Access-Control-Allow-Origin", "*");
   try {

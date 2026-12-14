@@ -191,6 +191,21 @@ try {
   delete daily[SOL];
   assert.equal((await request({feed:"prices"})).status,503);
   assert.equal(dailyReads,2);
+  const candleQuery={feed:"candles",interval:"300",side:"quote",pool:keys[2]};
+  const paths=[];
+  globalThis.fetch=async (url,init)=>{
+    paths.push(url);
+    assert.equal(init.redirect,"error");
+    return Response.json({data:url.endsWith("/trades")?[]:{attributes:{ohlcv_list:[]}}});
+  };
+  for(const patch of [{interval:"7"},{side:"other"},{pool:"../invalid"},{pool:"1".repeat(33)},{pool:[keys[2]]},
+    {url:"extra"},{feed:"trades"},{feed:"other"}])
+    assert.equal((await request({...candleQuery,...patch})).status,400);
+  assert.equal(paths.length,0);
+  const results=await Promise.all([request(candleQuery),request(candleQuery),request({feed:"trades",pool:keys[2]})]);
+  assert(results.every(r=>r.status===200));
+  const root="https://api.geckoterminal.com/api/v2/networks/solana/pools/"+keys[2];
+  assert.deepEqual(paths,[root+"/ohlcv/minute?aggregate=5&limit=500&currency=usd&token=quote",root+"/trades"]);
 } finally {
   Date.now = originalTime;
   globalThis.fetch = originalFetch;

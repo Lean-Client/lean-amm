@@ -3,6 +3,13 @@
 // its own ATAs and binds them after checking the route locally.
 const PLACEHOLDER = "LbUiWL3xVV8hTFYBVdbTNrpDo41NKS6o3LHHuDzjfcY";
 const BASE = "https://api.jup.ag/swap/v2/build";
+// Only programs whose Jupiter account layouts are checked by both
+// routePacket.js and the transaction relay may be quoted here.
+const venues = new Map([
+  ["all","Raydium CP,Raydium CLMM,Raydium,Meteora DAMM v2,Meteora DLMM,Whirlpool"],
+  ["direct","Raydium CP,Raydium CLMM,Raydium,Meteora DAMM v2,Meteora DLMM"],
+  ["damm","Meteora DAMM v2"],
+]);
 const recent = new Map();
 
 function limited(req) {
@@ -30,14 +37,14 @@ export default async function handler(req, res) {
   const fail = status => res.status(status).json({ error:status === 404 ? "No route" : "Quote unavailable" });
   if (req.method !== "POST") return fail(405);
   if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return fail(415);
-  const damm = req.query?.venue === "damm";
-  if (!valid(req.body) || Object.keys(req.query||{}).some(k=>k!=="venue" || !damm)) return fail(400);
+  const venue = req.query?.venue ?? "all";
+  if (!valid(req.body) || !venues.has(venue) || Object.keys(req.query||{}).some(k=>k!=="venue")) return fail(400);
   if (limited(req)) return fail(429);
   const {inputMint, outputMint, amount, slippageBps} = req.body;
   const query = new URLSearchParams({
     inputMint, outputMint, amount, slippageBps, taker:PLACEHOLDER,
     wrapAndUnwrapSol:"false", transactionVersion:"0", maxAccounts:"40", maxBytes:"1080",
-    dexes:damm ? "Meteora DAMM v2" : "Meteora DAMM v2,Meteora DLMM,Whirlpool",
+    dexes:venues.get(venue), ...(venue==="direct" ? {onlyDirectRoutes:"true"} : {}),
   });
   try {
     const upstream = await fetch(BASE + "?" + query, {

@@ -113,8 +113,8 @@ export function readDiscoverFeed(kind,data) {
 
 export function discoverMarkets(list,legacyProgram) {
   return rowsOf(list,p=>{
-    demand([p.base,p.quote,p.id].every(address) && ["v1","v2","meteora"].includes(p.version));
-    const local=!p.external && p.version!=="meteora";
+    demand([p.base,p.quote,p.id].every(address) && ["v1","v2","meteora","raydium"].includes(p.version));
+    const local=!p.external && ["v1","v2"].includes(p.version);
     const expected=p.version==="v2"?V2_PROGRAM:valueOf(legacyProgram);
     const observed=valueOf(p.pool?.program);
     const identity=p.version==="v2"?observed===expected:!observed||observed===expected;
@@ -124,7 +124,7 @@ export function discoverMarkets(list,legacyProgram) {
     const warnings=!!(p.pool?.impaired||p.pool?.blocked);
     return {id:p.id,base:p.base,quote:p.quote,program,creator:address(creator)?creator:null,
       name:[p.base,p.quote].map(k=>clean(tokens.label(k),32)).join(" / "),
-      venue:local?(p.version==="v2"?"Lean AMM v2":"Lean AMM v1"):"Meteora",
+      venue:local?(p.version==="v2"?"Lean AMM v2":"Lean AMM v1"):p.version==="raydium"?"Raydium":"Meteora",
       external:!local,price:number(p.price),change:Number.isFinite(p.change)?p.change:null,
       volume:number(p.volume),floor:!!p.volumeLowerBound,trades:number(p.trades),
       created:count(p.createdAt)?p.createdAt:0,saved:!!p.saved,warnings,
@@ -414,12 +414,13 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
     if(address(star))get(`[data-star="${star}"]`)?.focus({preventScroll:true});
   }
 
+  const marketQuery=()=>address(opts.query.trim())?opts.query.trim():"";
   async function load(k) {
     if(busy.has(k))return;
-    const {signal}=request;
+    const {signal}=request, mint=marketQuery();
     busy.add(k);
     try{
-      const data=k==="markets"?discoverMarkets(await markets.snapshot(),legacyProgram):
+      const data=k==="markets"?discoverMarkets(await markets.snapshot(mint),legacyProgram):
         readDiscoverFeed(k,await read(feeds[k],signal));
       if(!signal.aborted){
         results[k]=data;
@@ -428,7 +429,11 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
     }catch{
       if(!signal.aborted)results[k]=null;
     }finally{
-      if(!signal.aborted){busy.delete(k);paint();}
+      if(!signal.aborted){
+        busy.delete(k);
+        if(k==="markets"&&mint!==marketQuery())void load("markets");
+        paint();
+      }
     }
   }
 
@@ -449,7 +454,9 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
   }
 
   function search(){
+    const previousMint=marketQuery();
     opts.query=clean(input.value,160);
+    if(previousMint!==marketQuery())void load("markets");
     opts.limit=24;
     const url=new URL(location.href);
     if(opts.query)url.searchParams.set("q",opts.query);
@@ -471,7 +478,7 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
     if("more" in action){opts.limit+=24;paint();}
     if(action.star){
       const item=results.markets?.rows.find(r=>r.id===action.star);
-      if(item){item.saved=markets.toggleSaved(item.id);paint();}
+      if(item){item.saved=markets.toggleSaved(item.id,item);paint();}
     }
   });
   const shortcut=event=>{

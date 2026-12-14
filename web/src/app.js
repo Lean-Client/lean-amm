@@ -432,7 +432,7 @@ function quote() {
     : best.kind === "stake" || best.kind === "unstake" ? out : amm.atLeast(out, settings.slip);
   const progIn=best?.progIn ?? jup.progIn ?? amm.TOKEN, progOut=best?.progOut ?? jup.progOut ?? amm.TOKEN;
   return {best,short,decIn,decOut,progIn,progOut,amount,out,min,impact,spot,bal:spendableOf(sel.from,progIn),
-    count:all.length,external:jup.status};
+    count:all.length,external:jup.status,compared:all.some(b=>b.kind==="jupiter")&&all.length>1};
 }
 
 const usesV2=b=>["v2","stakeV2","hopV2"].includes(b?.kind);
@@ -447,7 +447,7 @@ function routeSummary(q){
   const name=!b?"Checking routes…":b.kind==="jupiter"?"Jupiter · "+b.label :
     ({stakeV2:"Stake → Lean v2",hopV2:"Lean v2 · 2 pools",v2:"Lean v2",hop:"Lean v1 · 2 pools",
       buy:"Stake → Lean v1",sell:"Lean v1 → Unstake",stake:"Stake SOL",unstake:"Unstake lSOL"})[b.kind]||"Lean v1";
-  const detail=!b?"":checking?"Checking Jupiter…":q.count>1?q.count+" routes compared":
+  const detail=!b?"":checking?"Checking Jupiter…":q.compared?"Best output across Lean and Jupiter":q.count>1?q.count+" routes compared":
     q.external==="unavailable"?"Jupiter unavailable":"";
   line.innerHTML=`<div><span>Route</span><b>${esc(name)}</b></div>${detail?`<small>${esc(detail)}</small>`:""}`+
     (q.min && !["stake","unstake","sell"].includes(b.kind)?`<div><span>Minimum received</span><b>${plain(q.min,q.decOut)} ${esc(sym(sel.to))}</b></div>`:"");
@@ -597,7 +597,7 @@ function renderSwap() {
   else if (invalidAmount) label = "Check the amount";
   else if (!sel.to) label = "Select a token";
   else if (!q.amount) label = "Enter an amount";
-  else if (!q.best && q.external==="loading") label = "Finding a route…";
+  else if (q.external==="loading") label = q.best?"Comparing routes…":"Finding a route…";
   else if (q.short) label = "Not enough instant SOL right now";
   else if (!q.best) label = "No route available";
   else if (q.amount > q.bal) label = `Insufficient ${sym(sel.from)}`;
@@ -1007,7 +1007,7 @@ let reviewed = null;
 $("swapGo").onclick = () => {
   if (!user) { askWallet(); return; }
   const q = renderSwap();
-  if (!q.best || !q.amount || !q.out || !q.min || q.amount > q.bal || activeTx) return;
+  if (!q.best || q.external==="loading" || !q.amount || !q.out || !q.min || q.amount > q.bal || activeTx) return;
   reviewed = { q, from: sel.from, to: sel.to, stake:stakePool, payer:user, reader:connection, priority:settings.prio };
   $("rvIn").textContent = plain(q.amount, q.decIn);
   $("rvOut").textContent = plain(q.out, q.decOut);
@@ -1567,6 +1567,8 @@ function loadArtwork(){
 function tradeBase(){
   const p=markets.current(tk.mint).p;
   const legacy=v2Market(tk.mint);
+  // Do not preselect an unfamiliar payment mint from a chart feed.
+  if(p?.external && !Object.hasOwn(tokens.TRUSTED,p.quote))return tk.mint===SOL?LSOL:SOL;
   if(p)return p.version==="v1" && p.quote===LSOL && tk.mint!==SOL ? SOL : p.quote;
   if(legacy)return key(legacy.mintB);
   return tk.mint===SOL?LSOL:SOL;
@@ -1583,7 +1585,8 @@ $("tkBuy").onclick=()=>setTradeSide(true);
 $("tkSell").onclick=()=>setTradeSide(false);
 
 function openToken(mint) {
-  const selection=location.search;
+  // Changing the chart alone should preserve the trader's side and amount.
+  const selection=mint+":"+(new URLSearchParams(location.search).get("pool")||"");
   const first=tk.selection!==selection;
   tk.mint=mint;
   if(first) {
@@ -1813,7 +1816,7 @@ const io = {
   }
 };
 const external=createJupiter(renderSwap);
-const markets=setupMarkets({api:API,refreshMarkets:loadPools,connection:()=>connection,pools:()=>[...next.state.pools,...pools],store,legacyProgram:program,
+const markets=setupMarkets({api:API,mainnet:()=>chain==="solana:mainnet",refreshMarkets:loadPools,connection:()=>connection,pools:()=>[...next.state.pools,...pools],store,legacyProgram:program,
   ready:()=>loadedOnce||readError,nativeInfo,onMarket(href){history.pushState(null,"",href); showView();}});
 const discover=setupDiscover({root:$("discoverRoot"),markets,legacyProgram:program});
 $("homeSearch").addEventListener("submit",event=>{

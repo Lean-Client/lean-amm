@@ -12,7 +12,7 @@ const esc = text => String(text).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 const known = n => n != null && Number.isFinite(n);
 const label = mint => esc(tokens.label(mint));
 const short = k => esc(tokens.short(k));
-const venue = p => p.version==="meteora" ? "Meteora" : p.version==="v2" ? "Lean v2" : "Lean v1";
+const venue = p => p.version==="raydium" ? "Raydium" : p.version==="meteora" ? "Meteora" : p.version==="v2" ? "Lean v2" : "Lean v1";
 const compact = new Intl.NumberFormat("en-US",{notation:"compact",maximumFractionDigits:2});
 const amount = x => !known(x) ? "—" : Math.abs(x)>=1000 ? compact.format(x) :
   x.toLocaleString("en-US",{maximumSignificantDigits:5});
@@ -71,7 +71,7 @@ export function orderedPairs(rows,opts) {
     });
 }
 
-export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMarket,legacyProgram,refreshMarkets}) {
+export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMarket,legacyProgram,refreshMarkets,mainnet=()=>false}) {
   const service=createMarketData({api,connection});
   const insights=setupInsights(document.querySelector("#view-token .tk-stats"),connection);
   const alerts=setupAlerts({store,service,pools,refreshMarkets});
@@ -103,11 +103,23 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
   let saved=[];
   try{const s=JSON.parse(store.get("amm.favorites","[]"));if(Array.isArray(s))saved=s.filter(tokens.isAddress).slice(-500);}catch{}
   const opts={text:"",quote:"",version:"",field:"createdAt",asc:false,stars:new Set(saved),list:false,limit:40};
+  // Keep only the mint needed to rediscover a saved external pool. Prices
+  // and token metadata always come from a fresh read, never local storage.
+  const savedMints=new Map();
+  try {
+    for (const [id,mint] of JSON.parse(store.get("amm.externalStars","[]"))) {
+      if(opts.stars.has(id)&&tokens.isAddress(mint))savedMints.set(id,mint);
+    }
+  } catch {}
   let rows=[],syncing=null,updated=0,cacheKey="",generation=0,detail=null,side="",mode="candles",unit="price",interval=300,series=null,chart=null,chartKey="",lastChart=null;
-  function star(id){
+  function star(id,market){
     if(!tokens.isAddress(id))return false;
     opts.stars.has(id)?opts.stars.delete(id):opts.stars.add(id);
     if(opts.stars.size>500)opts.stars.delete(opts.stars.values().next().value);
+    const item=market?.id===id?market:detail?.pair?.id===id?detail.pair:explorerRows().find(row=>row.id===id);
+    if(item?.external)savedMints.set(id,item.base);
+    for(const k of savedMints.keys())if(!opts.stars.has(k))savedMints.delete(k);
+    store.set("amm.externalStars",JSON.stringify([...savedMints]));
     store.set("amm.favorites",JSON.stringify([...opts.stars]));
     paint();favorite();
     return opts.stars.has(id);
@@ -118,12 +130,23 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     $("mkWatch").textContent=active?"★ Saved":"☆ Save";
     $("mkWatch").setAttribute("aria-pressed",String(!!active));
   }
+  function explorerRows(query=opts.text.trim()){
+    const all=new Map(rows.map(row=>[row.id,row]));
+    if(!mainnet())return [...all.values()];
+    const extra=new Set(savedMints.values());
+    if(tokens.isAddress(query))extra.add(query);
+    for(const mint of extra)for(const row of service.venuesFor(mint)){
+      if((query===mint || savedMints.get(row.id)===mint)&&!all.has(row.id))all.set(row.id,row);
+    }
+    return [...all.values()];
+  }
   function paint(){
     if($("view-pairs").hidden)return;
+    const listed=explorerRows();
     const select=$("pairQuote");
-    options(select,[["","All quotes"],...[...new Set(rows.map(p=>p.quote))].sort((a,b)=>tokens.label(a).localeCompare(tokens.label(b))).map(k=>[k,tokens.label(k)])],opts.quote);
+    options(select,[["","All quotes"],...[...new Set(listed.map(p=>p.quote))].sort((a,b)=>tokens.label(a).localeCompare(tokens.label(b))).map(k=>[k,tokens.label(k)])],opts.quote);
     opts.quote=select.value;
-    const data=orderedPairs(rows,opts);
+    const data=orderedPairs(listed,opts);
     $("pairCount").textContent=data.length+" pair"+(data.length===1?"":"s")+(syncing?" · updating":"");
     $("pairSaved").textContent=(opts.list?"★ Saved":"☆ Saved")+(opts.stars.size?" · "+opts.stars.size:"");
     $("pairSaved").setAttribute("aria-pressed",String(opts.list));
@@ -163,7 +186,16 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     opts.field=el.dataset.sort;opts.limit=40;paint();
   }
   $("pairTitles").onclick=$("pairSort").onclick=sorting;
-  $("pairSearch").oninput=e=>{opts.text=e.target.value;opts.limit=40;paint();};
+  let searchTimer;
+  $("pairSearch").oninput=e=>{
+    opts.text=e.target.value;opts.limit=40;paint();clearTimeout(searchTimer);
+    const mint=opts.text.trim();
+    if(mainnet()&&tokens.isAddress(mint))searchTimer=setTimeout(()=>{
+      if($("view-pairs").hidden)return;
+      service.discoverToken(mint).then(paint);
+      tokens.lookup([mint]).then(paint).catch(()=>{});
+    },300);
+  };
   $("pairVenue").onchange=e=>{opts.version=e.target.value;opts.limit=40;paint();};
   $("pairQuote").onchange=e=>{opts.quote=e.target.value;opts.limit=40;paint();};
   $("pairSaved").onclick=()=>{opts.list=!opts.list;paint();};
@@ -179,26 +211,40 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     try{await navigator.clipboard.writeText(location.href);$("mkShare").textContent="Copied";setTimeout(()=>$("mkShare").textContent="Copy link",1500);}
     catch{window.prompt("Copy market link",location.href);}
   };
-  async function update(){
+  let includesLeanSpot=false;
+  async function update(includeLeanSpot=true){
     const list=pools(),key=list.map(p=>String(p.address)).sort().join(",");
+    if(mainnet()&&!$("view-pairs").hidden && savedMints.size){
+      service.refreshSaved([...new Set(savedMints.values())]).then(paint);
+    }
     rows=service.pairs(list);
-    if(!syncing && (key!==cacheKey || Date.now()-updated>45000)){
+    if(!syncing && (key!==cacheKey || Date.now()-updated>45000 || (includeLeanSpot&&!includesLeanSpot))){
       cacheKey=key;
-      syncing=service.discover(list).then(result=>{rows=result;updated=Date.now()}).catch(()=>{}).finally(()=>{syncing=null;paint();});
+      includesLeanSpot=includeLeanSpot;
+      syncing=service.discover(list,includeLeanSpot).then(result=>{rows=result;updated=Date.now()}).catch(()=>{}).finally(()=>{syncing=null;paint();});
     }
     paint();
     if(syncing)await syncing;
-    if(cacheKey!==pools().map(p=>String(p.address)).sort().join(","))return update();
+    if(cacheKey!==pools().map(p=>String(p.address)).sort().join(",") || (includeLeanSpot&&!includesLeanSpot))return update(includeLeanSpot);
   }
-  async function snapshot(){
-    await update();
-    return service.pairs(pools()).map(p=>({...p,saved:opts.stars.has(p.id)}));
+  async function snapshot(query=""){
+    const lookup=mainnet() && tokens.isAddress(query);
+    await Promise.all([update(),lookup && service.discoverToken(query),lookup && tokens.lookup([query]).catch(()=>{})]);
+    return explorerRows(query).map(p=>({...p,saved:opts.stars.has(p.id)}));
   }
   function current(mint){
     const q=new URLSearchParams(location.search),pin=q.get("pool")||q.get("market");
     const pairs=service.pairs(pools());
-    const candidates=pairs.filter(p=>p.base===mint || p.quote===mint&&p.pool).map(p=>p.base===mint?p:service.pair(p.pool,mint)).filter(Boolean);
-    const p=pin?candidates.find(p=>p.id===pin):candidates.sort((a,b)=>(mint===tokens.LEAN?Number(b.external)-Number(a.external):0)|| (b.liquidity||0)-(a.liquidity||0))[0];
+    const byId=new Map();
+    for (const row of pairs) {
+      if (row.base===mint) byId.set(row.id,row);
+      else if (row.quote===mint && row.pool) byId.set(row.id,service.pair(row.pool,mint));
+    }
+    if(mainnet())for(const row of service.venuesFor(mint)){
+      if (!byId.has(row.id) || byId.get(row.id).external) byId.set(row.id,row);
+    }
+    const candidates=[...byId.values()].sort((a,b)=>(b.liquidity||0)-(a.liquidity||0)||(b.volume||0)-(a.volume||0));
+    const p=pin?byId.get(pin):candidates[0];
     return {p,candidates,pin};
   }
 
@@ -208,7 +254,10 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     if(!series||!lastChart)return;
     const {bars,up,down}=lastChart;
     const sample=recent.filter(t=>!side||side===t.side).slice(0,70);
-    series.main.setMarkers(showTrades?tradeMarkers(sample,bars,interval,side,up,down):[]);
+    const dense=chart.timeScale().options().barSpacing<16;
+    const markers=showTrades?tradeMarkers(sample,bars,interval,side,up,down):[];
+    series.main.setMarkers(dense?markers.map(m=>({...m,text:"",shape:"circle",size:.5})):markers);
+    lastChart.dense=dense;
   }
   function selectBar(time){
     if(!lastChart?.bars.has(time))return;
@@ -299,7 +348,9 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     const night=document.documentElement.dataset.theme==="night";
     const up=night?"#40d7ad":"#008b70",down=night?"#ff7695":"#df4160",blue=night?"#8faaff":"#264ff4";
     const currency=rec.currency;
-    const formatter=x=>Number.isFinite(x)?(currency==="USD"?"$":"")+(Math.abs(x)>=1000?amount(x):Number(x.toPrecision(5)).toString()):"—";
+    const minMove=10**Math.max(-13,Math.min(-2,Math.floor(Math.log10(bars.at(-1).close))-5));
+    const formatter=x=>!Number.isFinite(x) || x < -minMove/2 ? "" :
+      (currency==="USD"?"$":"")+(Math.abs(x)<minMove/2?"0":x>=1000?amount(x):Number(x.toPrecision(5)).toString());
     const key=[p.id,p.base,interval,unit,mode,currency,night].join(",");
     if(key!==chartKey){
       reset();chartKey=key;
@@ -313,11 +364,14 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
         crosshair:{mode:CrosshairMode.Normal},handleScroll:{vertTouchDrag:false},
         localization:{priceFormatter:formatter}
       });
-      const props={priceFormat:{type:"custom",formatter},lastValueVisible:true,priceLineVisible:true};
+      const props={priceFormat:{type:"custom",formatter,minMove},lastValueVisible:true,priceLineVisible:true};
       const main=mode==="line"?chart.addAreaSeries({...props,lineWidth:2,lineColor:blue,topColor:blue+"38",bottomColor:blue+"00",crosshairMarkerRadius:4}):chart.addCandlestickSeries({...props,upColor:up,downColor:down,borderVisible:false,wickUpColor:up,wickDownColor:down});
       const volume=chart.addHistogramSeries({priceScaleId:"volume",priceFormat:{type:"volume"},lastValueVisible:false,priceLineVisible:false});
       volume.priceScale().applyOptions({scaleMargins:{top:0.84,bottom:0}});
       series={main,volume};
+      chart.timeScale().subscribeVisibleLogicalRangeChange(()=>{
+        if(lastChart&&chart&&lastChart.dense!==(chart.timeScale().options().barSpacing<16))markTrades();
+      });
       chart.subscribeClick(param=>selectBar(param.time));
       chart.subscribeCrosshairMove(param=>{
         if(!lastChart)return;
@@ -333,12 +387,13 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     lastChart={bars:new Map(bars.map(b=>[b.time,b])),last:bars.at(-1),legend,up,down};
     series.main.setData(mode==="line"?bars.map(b=>({time:b.time,value:b.close})):bars.map(({time,open,high,low,close})=>({time,open,high,low,close})));
     series.volume.setData(bars.filter(b=>known(b.volume)&&b.volume>=0).map(b=>({time:b.time,value:b.volume,color:(b.close>=b.open?up:down)+"50"})));
-    markTrades();legend(lastChart.last);
+    legend(lastChart.last);
     if(first){
       const few=bars.length<14;
       chart.timeScale().setVisibleLogicalRange(few?{from:-4,to:bars.length+3}:
-        {from:Math.max(-2,bars.length-88),to:bars.length+3});
+        {from:Math.max(-2,bars.length-($("chart").clientWidth<500?44:88)),to:bars.length+3});
     }
+    markTrades();
   }
   function refresh(mint){
     const id=++generation;
@@ -354,8 +409,20 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
       trades();
     }
     const load=async()=>{
-      const syncing=update();
+      const syncing=update(mint===tokens.LEAN);
       const stale=()=>id!==generation||$("view-token").hidden;
+      if (mainnet()) {
+        const lookup=service.discoverToken(mint);
+        // A slow market feed must not hold an available local chart hostage.
+        if(selection.p) {
+          const ready=await Promise.race([lookup,new Promise(resolve=>setTimeout(resolve,450))]);
+          if(!ready)lookup.then(found=>{
+            if(found.length&&!stale() && (current(mint).p?.id!==selection.p.id ||
+              found.some(row=>!selection.candidates.some(p=>p.id===row.id))))refresh(mint);
+          });
+        } else await lookup;
+      }
+      if(stale())return;
       let {p,candidates}=current(mint);
       if(!p){
         await syncing;if(stale())return;
@@ -367,15 +434,28 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
         $("tkTradeRows").innerHTML='<tr><td colspan="6" class="mk-empty">No market selected.</td></tr>';
         return;
       }
-      options($("mkVenue"),candidates.map(item=>[item.id,venue(item)+" · "+tokens.label(item.quote)+" · "+tokens.short(item.id)]),p.id);
-      $("mkVenue").hidden=candidates.length<2;
+      const showVenues=items=>{
+        options($("mkVenue"),items.map(item=>[item.id,venue(item)+" · "+tokens.label(item.quote)+
+          (known(item.liquidity)?" · "+usd(item.liquidity)+" liq.":"")+" · "+tokens.short(item.id)]),p.id);
+        $("mkVenue").hidden=items.length<2;
+      };
+      showVenues(candidates);
+      if(detail && detail.pair.id!==p.id){
+        empty("Loading market…");detail=null;side="";onPress("mkTradesFilter","side","");
+        trades();
+      }
       if(!detail)detail={pair:p,history:null};
       else detail.pair=p;
       stats();nativeInfo(p);
       const old=detail.history;
       const data=service.history(p,interval).catch(()=>null);
       const sameMarket=()=>current(mint).candidates.find(row=>row.id===p.id)||p;
-      syncing.then(()=>{if(!stale()&&detail){detail.pair=sameMarket();stats();}});
+      syncing.then(()=>{if(!stale()&&detail){
+        const updated=current(mint);
+        if(updated.p && updated.p.id!==p.id){refresh(mint);return;}
+        showVenues(updated.candidates);
+        detail.pair=sameMarket();stats();
+      }});
       const result=await data;if(stale())return;
       if(!result || result.unavailable && old?.candles?.length){
         if(old?.candles?.length){old.stale=true;feedTime.textContent="Cached prices";$("mkSource").textContent="Refresh unavailable · showing last sample";return;}

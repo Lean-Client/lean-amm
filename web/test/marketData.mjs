@@ -1,7 +1,7 @@
 // Offline tests. All timestamps, trades and mints are local fixtures.
 import assert from "node:assert/strict";
 import { PublicKey } from "@solana/web3.js";
-import { createMarketData, METEORA_POOL } from "../src/marketData.js";
+import { createMarketData, externalPairs, METEORA_POOL } from "../src/marketData.js";
 import { WSOL, TOKEN } from "../src/amm.js";
 import { remember, LEAN } from "../src/tokens.js";
 
@@ -165,4 +165,50 @@ const alt = fixture({ ohlcv:null, external:null, alternate:{ timeframe:"5m", dat
 const direct = await alt.history(lean,900);
 assert.equal(direct.tradesUnavailable,true);
 assert.deepEqual(direct.candles,[{ time:t, open:50, high:400, low:50, close:300, volume:null }]);
+const venue = (id,dex,x,y,reserve) => ({
+  id:"solana_"+id,attributes:{address:id,reserve_in_usd:reserve,base_token_price_usd:"4",
+    quote_token_price_usd:"50",base_token_price_quote_token:".08"},
+  relationships:{base_token:{data:{id:"solana_"+x}},quote_token:{data:{id:"solana_"+y}},dex:{data:{id:dex}}}
+});
+const cp=String(key(41)), dlmm=String(key(42));
+const candidates=[venue(dlmm,"meteora-dlmm",SOL,base,"1900"),venue(cp,"raydium",base,SOL,"22000"),
+  venue(cp,"raydium",base,SOL,"90000"),venue(String(key(43)),"raydium",LEAN,SOL,"50000"),
+  venue(String(key(44)),"unknown",base,SOL,"90000"),venue("bad","meteora",base,SOL,"80000")];
+const found=externalPairs(candidates,base);
+assert.deepEqual(found.map(p=>[p.id,p.version,p.liquidity]),[[cp,"raydium",22000],[dlmm,"meteora",1900]]);
+assert.equal(found[1].price,50);
+assert.equal(found[1].quotePrice,12.5);
+const requests=[];
+const markets=createMarketData({fetcher:async url=>{
+  requests.push(url);
+  if(url.endsWith("/tokens/"+base+"/pools"))return Response.json({data:candidates});
+  if(!url.startsWith("/api/market?"))return new Response("",{status:429});
+  if(url.includes("feed=trades"))return Response.json({data:[...external.data,
+    {attributes:{...external.data[0].attributes,to_token_address:base}}]});
+  return Response.json({...ohlcv,meta:{base:{address:SOL},quote:{address:base}}});
+}});
+const [firstVenue,secondVenue]=await markets.discoverToken(base);
+assert.deepEqual(markets.venuesFor(base),found);
+const candleFeed=await markets.history(secondVenue,300);
+assert.match(candleFeed.source,/Meteora/);
+assert.equal(candleFeed.partial,false);
+assert.equal(candleFeed.trades.length,1);
+assert.equal(candleFeed.trades[0].side,"buy");
+assert.equal(candleFeed.candles.length,2);
+assert(requests.includes("/api/market?feed=candles&interval=300&side=quote&pool="+dlmm));
+assert(!requests.some(url=>url.includes("/pools/"+dlmm+"/")),"avoid duplicate reads on a cache hit");
+const mismatchedHistory=await markets.history(firstVenue,300);
+assert.equal(mismatchedHistory.partial,true,"inverted chart metadata must be rejected");
+assert.match(mismatchedHistory.source,/Raydium/);
+const browserFeed=createMarketData({fetcher:async url=>{
+  if(url.startsWith("/api/market?"))return new Response("",{status:503});
+  if(url.endsWith("/trades"))return Response.json({data:[]});
+  return Response.json({...ohlcv,meta:{base:{address:base},quote:{address:SOL}}});
+}});
+assert.equal((await browserFeed.history(firstVenue,300)).partial,false,"direct reads cover cache failures");
+const backup={chainId:"solana",dexId:"raydium",pairAddress:cp,priceUsd:"4",priceNative:".08",
+  baseToken:{address:base},quoteToken:{address:SOL},liquidity:{usd:22000}};
+const dexFallback=createMarketData({fetcher:async url=>url.includes("dexscreener.com")?
+  Response.json([{...backup,chainId:"other",pairAddress:dlmm},backup]):new Response("",{status:503})});
+assert.deepEqual((await dexFallback.discoverToken(base)).map(p=>p.id),[cp]);
 console.log("Market data checks passed");

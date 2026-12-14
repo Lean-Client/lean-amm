@@ -103,11 +103,13 @@ export function createJupiter(render) {
           // Some multi-hop quotes include a legacy venue layout. Never
           // execute one we cannot verify. Request one constrained alternate.
           if(!Array.isArray(raw.routePlan) || !raw.routePlan.some(s=>s?.swapInfo?.label!=="Meteora DAMM v2"))throw error;
-          const fallback=await get("?venue=damm");
+          const onlyDamm=raw.routePlan.every(s=>["Whirlpool","Meteora DAMM v2"].includes(s?.swapInfo?.label));
+          const fallback=await get(onlyDamm?"?venue=damm":"?venue=direct");
           check(fallback.ok);
           const direct=await fallback.json();
           if(state!==active)return;
-          check(direct.routePlan?.every(s=>s.swapInfo.label==="Meteora DAMM v2"));
+          check(direct.routePlan?.every(s=>onlyDamm ? s.swapInfo.label==="Meteora DAMM v2" :
+            s.swapInfo.inputMint===from && s.swapInfo.outputMint===to));
           state.route=jupiterRoute(direct,state,pair.meta,started);
         }
         state.status = "ready";

@@ -88,6 +88,10 @@ test("markets rank reported volume and bind evidence to program addresses only",
   assert.equal(index.markets[0].id,key(41));
   assert.equal(index.markets[1].floor,true);
   assert.equal(discoverMarkets([{...pair,pool:{}}],key(5)).rows[0].program,null);
+  const ray=discoverMarkets([{...pair,version:"raydium",external:true}],key(5)).rows[0];
+  assert.equal(ray.venue,"Raydium");
+  assert.equal(ray.program,null);
+  assert.equal(ray.creator,null);
   assert.equal(discoverMarkets([{...pair,pool:{...pair.pool,address:key(25)}}],key(5)).rows[0].program,null);
   assert.equal(index.markets.at(-1).volume,null);
   assert.equal(index.markets.find(p=>p.external).program,null);

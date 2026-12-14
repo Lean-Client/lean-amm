@@ -31,7 +31,8 @@ export function parseAlerts(value) {
         !positive(a.target)||!Number.isSafeInteger(a.created)||a.created<=0||
         !(a.hit===null||Number.isSafeInteger(a.hit)&&a.hit>=a.created&&positive(a.observed)))continue;
       const {id,base,quote,currency,direction,target,created,hit}=a;
-      alerts.set(identity(a),{id,base,quote,currency,direction,target,created,hit,observed:hit?a.observed:null});
+      alerts.set(identity(a),{id,base,quote,currency,direction,target,created,hit,observed:hit?a.observed:null,
+        ...(a.external===true?{external:true}:{})});
     }
     return [...alerts.values()];
   }catch{return [];}
@@ -154,7 +155,7 @@ export function setupAlerts({store,service,pools,refreshMarkets}) {
     const value=alertTarget(target.value);
     if(!value){status.textContent="Enter a positive decimal price.";return;}
     const {id,base,quote}=selected;
-    const a={id,base,quote,target:value,currency:currency.value,direction:direction.value,
+    const a={id,base,quote,external:!!selected.external,target:value,currency:currency.value,direction:direction.value,
       created:Date.now(),hit:null,observed:null};
     if(!parseAlerts(JSON.stringify([a])).length){status.textContent="Check the selected market and unit.";return;}
     if(records.some(x=>identity(x)===identity(a))){status.textContent="This alert already exists. Remove it to start over.";return;}
@@ -169,14 +170,17 @@ export function setupAlerts({store,service,pools,refreshMarkets}) {
     const run=++nonce,started=Date.now();
     const ext=active.some(a=>a.id===METEORA_POOL);
     const quotes=[...new Set(active.filter(a=>a.currency==="USD"&&a.id!==METEORA_POOL).map(a=>a.quote))];
+    const mints=[...new Set(active.filter(a=>a.external&&a.id!==METEORA_POOL).map(a=>a.base))];
     const [external]=await Promise.all([
       ext?service.externalSpot(manual).catch(()=>null):null,
+      service.refreshSaved(mints,manual),
       quotes.length?prices(quotes).catch(()=>{}):null
     ]);
     if(run!==nonce||document.visibilityState==="hidden")return;
     const index=new Map(pools().map(p=>[String(p.address),p]));
     samples=active.map(a=>{
       if(a.id===METEORA_POOL)return external;
+      if(a.external)return service.venuesFor(a.base,true).find(p=>match(a,p));
       const pool=index.get(a.id);
       if(!pool||pool.version!==2&&!fresh)return null;
       return service.pair(pool,a.base);
