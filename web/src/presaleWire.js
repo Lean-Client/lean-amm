@@ -22,6 +22,7 @@ export const releases = new Map([
   ["5yWdcV6zERowB67UScWYwjSuv5UxXunZKccfEgHHuLi9", 4, true, "d06101af759c6aac282c214008d7aee7d1f8f2d49d662a50d6a8ed6b22412a5b", 69040, true],
   ["9B4bhHEJaPpV1YQNfuR7SrXN3TweugAso1t95wR8TXKH", 4, false, "51942d54e228dd26d8830c1903dcfc020640e790e160e7f380a2d62233c2ea61", 71192, true, true],
   ["CcTZirMgNUhuwqC8Z8MjUB1LiW6v7cgrUNym9mGvLuyP", 4, true, "33ab5cf42363ced85e0eb4e3f955463edf531f8361429c9340b8fc8c1f636319", 73112, true, true],
+  ["67zSVtU5rhNDFMgDqFxuUeLHsdKMmLW5hbTZoPVi9jwt", 5, null, "6d3cb26869fc27d7d7daca7e596ea0df5aca7175260b3eb3ec2511aa37f3608e", 101144, true],
 ].map(([address,venue,capped,hash,size,scheduled=false,creator=false])=>[address,{venue,capped,hash,size,scheduled,creator}]));
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const spl = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");

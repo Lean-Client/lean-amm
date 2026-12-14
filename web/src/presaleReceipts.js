@@ -29,12 +29,12 @@ export function presale(account,program,sale,time) {
   const usdc=d[9]===1;
   const quoteVault=usdc?ownToken(authority,USDC,spl):null;
   check(!usdc||release?.scheduled&&pk(d,80).equals(quoteVault));
-  check(release&&release.venue===d[10]&&release.capped===!!stored&&bump===d[8]&&d[9]<=1&&
+  check(release&&release.venue===d[10]&&(release.venue===5||release.capped===!!stored)&&bump===d[8]&&d[9]<=1&&
         [1,2,3].includes(d[11])&&d[13]===(usdc?6:9)&&d[12]<=18&&d[600]<=1);
   const start=word(d,184),end=word(d,192),deadline=word(d,200),soft=word(d,208),hard=word(d,216);
   const sold=word(d,224),raised=word(d,256),used=word(d,272);
   check(end>start&&deadline>=end&&hard>=soft&&soft>0n&&sold>0n);
-  const capBps=release.creator ? d.readUInt16LE(14) : 0;
+  const capBps=release.creator||release.venue===5 ? d.readUInt16LE(14) : 0;
   if(capBps) check(capBps<=10000 && stored>0n && stored===soft*BigInt(capBps)/10000n);
   const limit=capBps ? (raised>soft?raised:soft)*BigInt(capBps)/10000n : stored;
   const customToken=release.creator && d[465]===1;

@@ -33,7 +33,7 @@ async function fixture(address,state=2) {
 }
 
 test("only fixed mainnet programs and wallet account filters",()=>{
-  assert.equal(releases.size,16);
+  assert.equal(releases.size,17);
   assert.equal([...releases.values()].filter(r=>r.venue===4&&r.scheduled).length,4);
   assert.equal([...releases.values()].filter(r=>r.creator).length,2);
   for(const address of releases.keys()){
@@ -113,7 +113,7 @@ test("a wallet read preserves partial results without mixing sales and receipts"
 test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
   for(const [address,pin] of releases)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
     const {program,la,rc,id,auth}=await fixture(address,state);
-    const filename="lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
+    const filename=pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
     const image=readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename);
     const loader=new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
     const p=account(loader,Buffer.alloc(36),true),d=account(loader,Buffer.alloc(45+2*pin.size));
