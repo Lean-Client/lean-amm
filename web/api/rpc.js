@@ -46,7 +46,7 @@ const PAGE_PROGRAMS = [
   "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95",
 ].map(key58);
 const SPL_LAUNCH_TOKEN = key58("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-function pageTransaction(base64) {
+function pageTransaction(base64,simulation=false) {
   if (typeof base64 !== "string" || base64.length > (V2_ENABLED ? 5464 : 1700)) return false;
   const b = Buffer.from(base64, "base64");
   if (V2_ENABLED && b[0]===129) return b.toString("base64")===base64 && v2LaunchV1(b,createHash,verifySignature);
@@ -84,10 +84,10 @@ function pageTransaction(base64) {
     o = end;
   }
   if (hasV2 && mints) return b.toString("base64")===base64 && v2AtomicLaunch(b,createHash);
-  return ours && o <= b.length && (!hasV2 || v2Frame(b,signatures,keys,o));
+  return ours && o <= b.length && (!(hasV2 || simulation) || v2Frame(b,signatures,keys,o));
 }
 
-// Permit only unsigned legacy packets already eligible for this page's
+// Permit unsigned legacy and no-lookup v0 packets eligible for this page's
 // broadcast path. No extra RPC options or post-simulation account reads.
 function pageSimulation(params) {
   if (!V2_ENABLED || !Array.isArray(params) || params.length!==2) return false;
@@ -96,8 +96,9 @@ function pageSimulation(params) {
       options.sigVerify!==false || options.commitment!=="confirmed" || Object.keys(options).length!==3) return false;
   const b=Buffer.from(raw,"base64"), count=b[0], header=1+64*count;
   if (!count || count>3 || b.length>1232 || b.toString("base64")!==raw ||
-      b[header]!==count || b.subarray(1,header).some(Boolean)) return false;
-  return pageTransaction(raw);
+      (b[header]!==count && !(b[header]===128 && b[header+1]===count && b.at(-1)===0)) ||
+      b.subarray(1,header).some(Boolean)) return false;
+  return pageTransaction(raw,true);
 }
 
 /** Requests in the last minute, by address: at most 240, of which 10 transactions. (Each instance of

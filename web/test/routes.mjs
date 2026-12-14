@@ -1,4 +1,6 @@
-// Offline, unsigned fixtures only. No wallet, RPC, or Jupiter service.
+// Offline fixtures only. No wallet, RPC, or Jupiter service.
+import { Keypair,VersionedTransaction } from "@solana/web3.js";
+import { LIGHTHOUSE } from "../src/swapWallet.js";
 import assert from "node:assert/strict";
 import { AddressLookupTableProgram, PublicKey, SystemProgram, TransactionMessage, Transaction, TransactionInstruction, ComputeBudgetProgram } from "@solana/web3.js";
 import { address,owner } from "./accounts.mjs";
@@ -166,6 +168,39 @@ const cpRoute=parse(cpRaw);
 assert.equal(cpRoute.label,"Raydium CP");
 const cpBuilt=await buildJupiter(connection,payer,{...q,best:cpRoute},20000);
 assert(await jupiterPacket([bytes(cpBuilt.tx),options],true));
+// The client and relay should both preserve a wallet-added assertion.
+// A failing output check must still prevent submission after the edit.
+const phantom=Keypair.generate();
+const walletConnection={...connection,simulateTransaction:async(...args)=>{
+  const result=await connection.simulateTransaction(...args);
+  const data=result.value.accounts[2].data;
+  const d=Buffer.from(data[0],"base64");
+  d.set(phantom.publicKey.toBytes(),32);
+  data[0]=d.toString("base64");
+  return result;
+}};
+const fresh=await buildJupiter(walletConnection,phantom.publicKey,{...q,best:parse(cpRaw)},20000);
+fresh.tx.message.recentBlockhash=key(address(64));
+const walletEdit=(tag)=>{
+  const draft=TransactionMessage.decompile(fresh.tx.message);
+  draft.instructions.push(new TransactionInstruction({programId:new PublicKey(LIGHTHOUSE),
+    keys:[{pubkey:phantom.publicKey,isSigner:false,isWritable:false}],
+    data:Buffer.from([tag,...Buffer.from("0403009e18700f000000000403000001000000000000000000","hex")])}));
+  const signed=new VersionedTransaction(draft.compileToV0Message());
+  signed.sign([phantom]);
+  return signed;
+};
+const signedSwap=walletEdit(6), submitOptions={encoding:"base64",skipPreflight:false};
+const approved=await verifyJupiter(fresh.tx,signedSwap.serialize());
+assert.deepEqual(approved,signedSwap.serialize());
+assert.deepEqual(simulated.message.serialize(),signedSwap.message.serialize());
+assert(await jupiterPacket([bytes(simulated),options],true));
+assert(await jupiterPacket([bytes(signedSwap),submitOptions],false));
+receipt=min-1n;
+await assert.rejects(verifyJupiter(fresh.tx,signedSwap.serialize()));
+receipt=min;
+await assert.rejects(verifyJupiter(fresh.tx,walletEdit(0).serialize()),/Lighthouse/);
+assert(!await jupiterPacket([bytes(walletEdit(0)),submitOptions],false));
 for(const index of [0,1,2,4,5,6,7,8,9,10,11,12,13]){
   const bad=structuredClone(cpRaw);
   bad.swapInstruction.accounts[10+index].pubkey=key(address(57));

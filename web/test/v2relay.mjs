@@ -10,7 +10,8 @@ import { verifyLaunchSimulation } from "../src/v2simulation.js";
 import { hookChain } from "./v2-hook-fixture.mjs";
 import { launchMintTx, launchPoolTx, atomicLaunchTx, LSOL, USDC, WSOL } from "../src/v2launch.js";
 import assert from "node:assert/strict";
-import { PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, Transaction, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { LIGHTHOUSE, signSwap } from "../src/swapWallet.js";
 import { authority, ataOf, TOKEN, TOKEN_2022 } from "../src/amm.js";
 import { V2_ENABLED, V2_PROGRAM, V2_BUILD_SIZE, V2_BUILD_SHA256 } from "../src/v2deployment.js";
 import { snapshot } from "./v2-fixture.mjs";
@@ -128,6 +129,68 @@ const pair = await V.inspectPair(chain,p.mintA,p.mintB);
 const created = await V.openPoolTx(chain,v2,wallet,p.mintA,p.mintB,
   {sendA:1000000000n,sendB:4000000000n,cliff:10000000n},20000,pair);
 const swap = V.swapTx(v2,p,wallet,true,1000000n,3900000n,500);
+// Sell into SOL with an isolated native account. All signatures here are
+// disposable offline fixtures. The wallet signs before the ephemeral signer.
+const phantom=Keypair.generate(), payerKey=phantom.publicKey;
+const native={...p,mintB:WSOL,progB:TOKEN,nativeRent:2039280,b:{...p.b,mint:WSOL},
+  infoB:{...p.infoB,mint:WSOL,program:TOKEN,decimals:9,fee:null}};
+const sell=V.swapTx(v2,native,payerKey,true,1000000n,1n);
+assert.equal(sell.signers.length,1);
+const original=sell.tx;
+original.feePayer=payerKey;
+original.recentBlockhash=PublicKey.default.toBase58();
+const reviewed=original.compileMessage();
+const guard=(target=payerKey,tag=6)=>new TransactionInstruction({
+  programId:new PublicKey(LIGHTHOUSE),keys:[{pubkey:target,isSigner:false,isWritable:false}],
+  data:Buffer.from([tag,...Buffer.from("0403009e18700f000000000403000001000000000000000000","hex")])
+});
+const annotated=[...original.instructions,guard()];
+function returned(ixs,v0=false){
+  const tx=new TransactionMessage({payerKey,recentBlockhash:original.recentBlockhash,instructions:ixs});
+  const result=new VersionedTransaction(v0?tx.compileToV0Message():tx.compileToLegacyMessage());
+  result.sign([phantom]);
+  return result;
+}
+const finish=(packet,opts={})=>signSwap(reviewed,packet.serialize(),sell.signers,opts);
+for(const v0 of [false,true]){
+  const changed=returned(annotated,v0);
+  let calls=0;
+  const final=VersionedTransaction.deserialize(await finish(changed,{simulate:async unsigned=>{
+    calls++;
+    assert(unsigned.signatures.every(s=>!s.some(Boolean)));
+    assert.deepEqual(unsigned.message.serialize(),changed.message.serialize());
+  }}));
+  assert.equal(calls,1);
+  assert.deepEqual(final.message.serialize(),changed.message.serialize());
+  assert.deepEqual(final.signatures[0],changed.signatures[0]);
+  changed.sign(sell.signers);
+  assert.deepEqual(final.signatures,changed.signatures);
+}
+const bad=returned(annotated);
+bad.signatures[0][0]^=1;
+await assert.rejects(finish(bad),/signature/);
+await assert.rejects(finish(returned(annotated),{simulate:async()=>{throw Error("failed simulation")}}),/failed simulation/);
+await assert.rejects(finish(returned(annotated),{current:()=>{throw Error("switched")}}),/switched/);
+const price=ComputeBudgetProgram.setComputeUnitPrice({microLamports:10000});
+const expensive=returned([price,...annotated]);
+await assert.rejects(finish(expensive,{simulate:async()=>{},reviewFee:()=>false}),/priority fee/);
+await finish(expensive,{simulate:async()=>{},reviewFee:(f,was)=>f===3000n && was===0n});
+for(const extra of [guard(wallet),guard(payerKey,0),guard(payerKey,1),price]){
+  await assert.rejects(finish(returned([price,...annotated,extra]),{simulate:async()=>{},reviewFee:()=>true}),
+    /instructions|Lighthouse/);
+}
+for(const offset of [2,10]){
+  const edited=annotated.map(ix=>{
+    if(!ix.programId.equals(v2))return ix;
+    const data=Buffer.from(ix.data);
+    data[offset]^=1;
+    return new TransactionInstruction({...ix,data});
+  });
+  await assert.rejects(finish(returned(edited),{simulate:async()=>{}}),/instructions/);
+}
+const diverted=annotated.map(ix=>ix.programId.equals(v2)?new TransactionInstruction({...ix,
+  keys:ix.keys.map((k,i)=>i===8?ix.keys[7]:k)}):ix);
+await assert.rejects(finish(returned(diverted),{simulate:async()=>{}}),/instructions/);
 const packets = [created,swap];
 for (const action of [
   {type:"new"},{type:"add",sendA:1000000n,sendB:4100000n,minLiquidity:1950000n},
@@ -264,6 +327,12 @@ for (const railway of withServer?[false,true]:[false]) for (const gate of railwa
     const legacy=txBytes(swap.tx.instructions);
     const simulate=(wire,c=opts)=>relay("simulateTransaction",[wire.toString("base64"),c]);
     assert.equal(!!await simulate(legacy),gate);
+    for(const v0 of [false,true]){
+      const checked=returned(annotated,v0);
+      const packet=Buffer.from(new VersionedTransaction(checked.message).serialize());
+      assert.equal(!!await simulate(packet),gate);
+      await sends(Buffer.from(await finish(checked,{simulate:async()=>{}})),gate);
+    }
     assert(!await simulate(txBytes([plain(TOKEN)])));
     assert(!await simulate(legacy,{...opts,sigVerify:true}));
     assert(!await simulate(legacy,{...opts,accounts:{addresses:[String(wallet)]}}));

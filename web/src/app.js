@@ -6,6 +6,7 @@ import { asIpfs, readDocument, imageEditor, link as projectLink, problem as proj
 import { uploadHeaders } from "./projectUpload.js";
 import { supportsV1,launchpad } from "./v2launchpad.js";
 import { finishV1 } from "./v2wire.js";
+import { signSwap } from "./swapWallet.js";
 
 
 import { Buffer } from "buffer";
@@ -144,7 +145,7 @@ function onWallet() {
   Promise.allSettled([refreshBalances(),loadUnstakes(),next.sync(connection,user).then(refreshBalances)]).then(render);
 }
 
-async function walletSign(tx, check, onRejected, signers) {
+async function walletSign(tx, check, onRejected, signers, swap) {
   const versionOne=tx instanceof Uint8Array;
   if (versionOne && !supportsV1(wallet)) throw Error("Use a wallet with Solana v1 transaction support.");
   const bytes = versionOne ? tx.slice() : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
@@ -158,6 +159,19 @@ async function walletSign(tx, check, onRejected, signers) {
   check();
   let signed;
   if (versionOne) signed=await finishV1(tx,out.signedTransaction,signers);
+  else if (swap) {
+    const options={current:check,reviewFee:(fee,previous,upper)=>{
+      const sol=n=>plain(n,9)+" SOL";
+      return window.confirm("The wallet increased the network priority fee from "+sol(previous)+" to "+
+        (upper?"up to ":"")+sol(fee)+". The swap amount and minimum output are unchanged. Send this swap?");
+    }};
+    if(tx.version===0)signed=await verifyJupiter(tx,out.signedTransaction,options);
+    else signed=await signSwap(tx.compileMessage(),out.signedTransaction,signers,{...options,
+      simulate:async unsigned=>{
+        const {value}=await connection.simulateTransaction(unsigned,{sigVerify:false,commitment:"confirmed"});
+        if(value?.err!==null)throw Error("The updated swap failed simulation. Refresh the quote. Nothing was sent.");
+      }});
+  }
   else if (tx.version===0) signed=await verifyJupiter(tx,out.signedTransaction);
   else if (signers.length) {
     const returned=Transaction.from(out.signedTransaction);
@@ -933,7 +947,7 @@ async function run(button, label, build, after) {
       }
       button.textContent = "Check your wallet…";
       busy.querySelector(":scope > span").textContent = "Waiting for your wallet to sign";
-      sent = await walletSign(tx, () => { check(); built.ensureCurrent?.(); }, built.onRejected, built.signers);
+      sent = await walletSign(tx, () => { check(); built.ensureCurrent?.(); }, built.onRejected, built.signers,built.reviewedSwap);
       button.textContent = "Confirming…";
       busy.querySelector(":scope > span").textContent = "Waiting for network confirmation";
       return sent;
@@ -1067,7 +1081,7 @@ $("rvGo").onclick = () => {
     const built=await buildSwap(q,r.stake);
     if (r.simulation && (!built.hookSimulation || built.hookSimulation.spent!==r.simulation.spent ||
         built.hookSimulation.received<r.simulation.received)) throw Error("Hook simulation changed. Review again.");
-    return built;
+    return {...built,reviewedSwap:true};
   }, () => { $("swapIn").value = ""; });
 };
 

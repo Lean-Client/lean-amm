@@ -1,8 +1,9 @@
 // Server-only. Resolve lookup tables through our own confirmed reader and
 // accept only a complete, canonical page-built v0 Jupiter transaction.
 import { verify } from "node:crypto";
+import { compareSwap } from "./swapWallet.js";
 import { PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
-import { check, decodeRoute, JUPITER, packet, readTables, swapInstructions } from "./routePacket.js";
+import { check, decodeRoute, UNITS, JUPITER, packet, readTables, swapInstructions } from "./routePacket.js";
 
 const exact = (obj,fields) => obj && Object.keys(obj).length === fields.length &&
   fields.every(k => Object.hasOwn(obj,k));
@@ -17,14 +18,13 @@ export async function jupiterPacket(params, simulation, read) {
     const {message:m,signatures} = VersionedTransaction.deserialize(bytes);
     const payer = m.staticAccountKeys[0];
     check(m.header.numRequiredSignatures === 1 && m.header.numReadonlySignedAccounts === 0 &&
-      m.addressTableLookups.length <= 4 && m.compiledInstructions.length <= 9 &&
+      m.addressTableLookups.length <= 4 && m.compiledInstructions.length <= 18 &&
       m.compiledInstructions.filter(i=>m.staticAccountKeys[i.programIdIndex]?.equals(JUPITER)).length === 1);
     if (simulation) {
       check(exact(options,["encoding","commitment","replaceRecentBlockhash","sigVerify","accounts"]) &&
         options.commitment === "confirmed" && options.replaceRecentBlockhash === true && options.sigVerify === false &&
         exact(options.accounts,["encoding","addresses"]) && options.accounts.encoding === "base64" &&
-        Array.isArray(options.accounts.addresses) && m.recentBlockhash === PublicKey.default.toBase58() &&
-        !signatures[0].some(Boolean));
+        Array.isArray(options.accounts.addresses) && !signatures[0].some(Boolean));
     } else {
       const prefix = Buffer.from("302a300506032b6570032100","hex");
       check(m.recentBlockhash !== PublicKey.default.toBase58() && verify(null,bytes.subarray(65),{
@@ -41,9 +41,10 @@ export async function jupiterPacket(params, simulation, read) {
     const swap = instructions.find(i=>i.programId.equals(JUPITER));
     const {input,output,bridge,slip} = decodeRoute(swap,payer);
     check(slip === 0);
-    const priority = instructions[1].data[0] === 3 ? Number(instructions[1].data.readBigUInt64LE(1)) : 0;
-    const built = packet(payer,swapInstructions(payer,swap,priority),tables,m.recentBlockhash);
-    check(bytes.subarray(65).equals(Buffer.from(built.message.serialize())));
+    const built = packet(payer,swapInstructions(payer,swap,0),tables,m.recentBlockhash);
+    const edit=compareSwap(built.message,m,tables);
+    check(edit.units===UNITS && edit.price<=1000000n &&
+      bytes.subarray(65).equals(Buffer.from(m.serialize())));
     if (simulation) {
       const approved = [payer,input.account,output.account];
       if (bridge) approved.push(bridge.account);

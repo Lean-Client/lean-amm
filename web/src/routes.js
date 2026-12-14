@@ -1,3 +1,4 @@
+import { signSwap } from "./swapWallet.js";
 import { Buffer } from "buffer";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { WSOL, ataOf } from "./amm.js";
@@ -9,6 +10,7 @@ export { viaPoolsV2, buildPoolsV2 } from "./routePools.js";
 
 const TTL = 30000;
 const details = new WeakMap();
+const reviews = new WeakMap();
 const key = x => x.toBase58();
 const pub = s => {
   check(typeof s === "string" && s.length <= 44);
@@ -213,42 +215,41 @@ export async function buildJupiter(connection,payer,q,priority) {
   const instructions = swapInstructions(payer,swap,priority);
   const tx = packet(payer,instructions,tables,PublicKey.default.toBase58());
   const beforeIn = balance(rows[3],input,payer), beforeOut = balance(rows[4],output,payer);
-  const {value} = await connection.simulateTransaction(tx, {
-    commitment:"confirmed", replaceRecentBlockhash:true, sigVerify:false,
-    accounts:{encoding:"base64",addresses:accounts.map(key)}
-  });
-  if (value.err || value.accounts?.length !== accounts.length) throw Error("Jupiter simulation failed. Review a fresh quote.");
-  const [wallet,paid,received,middle] = value.accounts;
-  const nativeIn = input.mint.equals(WSOL), nativeOut = output.mint.equals(WSOL);
-  check(Number.isSafeInteger(rows[2]?.lamports) && Number.isSafeInteger(wallet?.lamports));
-  const delta = BigInt(wallet.lamports) - BigInt(rows[2].lamports);
-  const fee = 5000n + (BigInt(UNITS) * BigInt(priority) + 999999n)/1000000n;
-  let rent = !rows[4] && received ? BigInt(received.lamports) : 0n;
-  if (bridge) {
-    check(middle && balance(middle,bridge,payer) >= balance(rows[5],bridge,payer));
-    if (!rows[5]) rent += BigInt(middle.lamports);
+  async function simulate(packet,{price,units}){
+    valid();
+    check(units===UNITS && price<=1000000n);
+    const {value} = await connection.simulateTransaction(packet, {
+      commitment:"confirmed", replaceRecentBlockhash:true, sigVerify:false,
+      accounts:{encoding:"base64",addresses:accounts.map(key)}
+    });
+    if (value.err || value.accounts?.length !== accounts.length) throw Error("Jupiter simulation failed. Review a fresh quote.");
+    const [wallet,paid,received,middle] = value.accounts;
+    const nativeIn = input.mint.equals(WSOL), nativeOut = output.mint.equals(WSOL);
+    check(Number.isSafeInteger(rows[2]?.lamports) && Number.isSafeInteger(wallet?.lamports));
+    const delta = BigInt(wallet.lamports) - BigInt(rows[2].lamports);
+    const fee = 5000n + (BigInt(UNITS) * price + 999999n)/1000000n;
+    let rent = !rows[4] && received ? BigInt(received.lamports) : 0n;
+    if (bridge) {
+      check(middle && balance(middle,bridge,payer) >= balance(rows[5],bridge,payer));
+      if (!rows[5]) rent += BigInt(middle.lamports);
+    }
+    check(rent >= 0n && rent <= 10000000n);
+    // Closing WSOL returns its previous lamports, including rent.
+    const closed = nativeIn ? rows[3] : nativeOut ? rows[4] : null;
+    const native = delta + fee + rent - BigInt(closed?.lamports || 0);
+    check(nativeIn ? isClosed(paid) && native === -q.amount : beforeIn - balance(paid,input,payer) === q.amount);
+    check(nativeOut ? isClosed(received) && native >= q.min : balance(received,output,payer) - beforeOut >= q.min);
+    if (!nativeIn && !nativeOut) check(native === 0n);
   }
-  check(rent >= 0n && rent <= 10000000n);
-  // Closing WSOL returns its previous lamports, including rent.
-  const closed = nativeIn ? rows[3] : nativeOut ? rows[4] : null;
-  const native = delta + fee + rent - BigInt(closed?.lamports || 0);
-  check(nativeIn ? isClosed(paid) && native === -q.amount : beforeIn - balance(paid,input,payer) === q.amount);
-  check(nativeOut ? isClosed(received) && native >= q.min : balance(received,output,payer) - beforeOut >= q.min);
-  if (!nativeIn && !nativeOut) check(native === 0n);
+  await simulate(tx,{price:BigInt(priority),units:UNITS});
+  reviews.set(tx,{tables,simulate});
   valid();
   return { tx, signers:[], beforeSign:valid };
 }
 
-// Check both the exact serialized v0 message and its sole Ed25519 signature
-// before returning bytes to the application's existing send path.
-export async function verifyJupiter(tx, signed) {
-  const bytes = Buffer.from(signed), message = Buffer.from(tx.message.serialize());
-  if (tx.version !== 0 || bytes[0] !== 1 || !bytes.subarray(65).equals(message))
-    throw Error("The wallet changed the reviewed Jupiter transaction.");
-  const api = globalThis.crypto?.subtle;
-  if (!api) throw Error("This browser cannot verify the wallet signature.");
-  const payer = tx.message.staticAccountKeys[0];
-  const pk = await api.importKey("raw",payer.toBytes(),"Ed25519",false,["verify"]);
-  check(await api.verify("Ed25519",pk,bytes.subarray(1,65),message));
-  return Uint8Array.from(bytes);
+// Only a locally simulated route can accept an asserted wallet message.
+export async function verifyJupiter(tx,signed,{current,reviewFee}={}) {
+  const context=reviews.get(tx);
+  if(tx.version!==0 || !context)throw Error("The wallet changed the reviewed Jupiter transaction.");
+  return signSwap(tx.message,signed,[],{...context,current,reviewFee});
 }
