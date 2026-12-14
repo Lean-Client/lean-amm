@@ -404,6 +404,12 @@ for (const railway of withServer?[false,true]:[false]) for (const gate of railwa
   for (const draft of hooks) {
     for (const versioned of [false,true]) {
       await sends(txBytes(draft.tx.instructions,versioned,hook.wallet),gate);
+      const guarded=txBytes([...draft.tx.instructions,guard(hook.wallet)],versioned,hook.wallet);
+      await sends(guarded,gate);
+      if(!railway) assert.equal(!!await relay("simulateTransaction",[guarded.toString("base64"),
+        {encoding:"base64",commitment:"confirmed",sigVerify:false}]),gate);
+      for(const extra of [guard(hook.wallet,0),guard(hook.wallet,1),guard(payerKey)])
+        await sends(txBytes([...draft.tx.instructions,extra],versioned,hook.wallet),false);
     }
   }
   for (const params of hook.simulations) {

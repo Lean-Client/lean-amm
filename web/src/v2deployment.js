@@ -80,6 +80,14 @@ const T22 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const ASSOC = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 const META = "metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s";
 const COMPUTE = "ComputeBudget111111111111111111111111111111";
+export const LIGHTHOUSE="L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+
+// The immutable Lighthouse program uses tags 0 and 1 for memory operations.
+// Restrict swap guards to account, mint, token and clock assertions.
+export function swapAssertion(data,targets) {
+  return data.length>=4 && data.length<=512 && data[1]<=4 &&
+    (data[0]===15 ? targets.length===0 : [2,3,5,6,7,8,9,10].includes(data[0]) && targets.length===1);
+}
 // A quote can be any classic SPL mint. The browser verifies the mint and
 // authority snapshot before signing. Bind the same read-only key to all
 // canonical ATAs and the pool here. A quote deposit must be exactly zero.
@@ -344,15 +352,22 @@ export function v2LaunchV1(bytes,createHash,verifySignature,addresses=null) {
 export function v2HookPacket(bytes,createHash,addresses=null) {
   try {
     const {keys,names,writable,instructions,ata}=pagePacket(bytes,1,createHash,!!addresses);
-    valid(instructions.length===2);
-    const [setup,{id,a,d}]=instructions;
+    // A wallet can guard accounts already in this exact hook swap. No
+    // assertion may introduce another account or replace a required call.
+    const core=instructions.filter(ix=>ix.id!==LIGHTHOUSE);
+    valid(core.length===2);
+    const [setup,{id,a,d}]=core;
+    for (const guard of instructions) if (guard.id===LIGHTHOUSE) {
+      valid(!addresses && swapAssertion(guard.d,guard.a) &&
+        guard.a.every(i=>a.includes(i) && names[i]!==LIGHTHOUSE));
+    }
     valid(id===V2_PROGRAM && d.length===20 && d[0]===3 && d[1]<=1 &&
       d.readBigUInt64LE(2)>0n && d.readBigUInt64LE(10)>0n && d[18]+d[19]>0 &&
       a.length===11+d[18]+d[19] && a[0]===0 && new Set(a.slice(0,10)).size===10);
     valid([0,1,5,6,7,8].every(i=>writable(a[i])) && [2,3,4,9,10].every(i=>!writable(a[i])) &&
       [9,10].every(i=>[SPL,T22].includes(names[a[i]])) &&
       [3,4].every(i=>names[a[i]]!==SOL));
-    const reserved=new Set([V2_PROGRAM,SPL,T22,SYS,ASSOC,COMPUTE,META]);
+    const reserved=new Set([V2_PROGRAM,SPL,T22,SYS,ASSOC,COMPUTE,META,LIGHTHOUSE]);
     valid(a.slice(0,9).every(i=>!reserved.has(names[i])));
     ata(setup,a[8],a[4],a[10]);
     valid(canonical(createHash,keys[setup.p],[keys[0],keys[a[9]],keys[a[3]]],keys[a[7]]));

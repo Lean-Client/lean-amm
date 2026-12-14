@@ -3,19 +3,13 @@
 // transaction we simulate, co-sign and send.
 import { Buffer } from "buffer";
 import { VersionedTransaction } from "@solana/web3.js";
+import { LIGHTHOUSE, swapAssertion } from "./v2deployment.js";
 
-export const LIGHTHOUSE="L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95";
+export { LIGHTHOUSE };
 const BUDGET="ComputeBudget111111111111111111111111111111";
 const check=(ok,message="The wallet changed the swap instructions or account permissions. Nothing was sent.")=>{
   if(!ok)throw Error(message);
 };
-
-// The immutable Lighthouse program uses tags 0 and 1 for memory operations.
-// Restrict swap guards to account, mint, token and clock assertions.
-export function swapAssertion(data,targets) {
-  return data.length>=4 && data.length<=512 && data[1]<=4 &&
-    (data[0]===15 ? targets.length===0 : [2,3,5,6,7,8,9,10].includes(data[0]) && targets.length===1);
-}
 
 function describe(m,tables) {
   const keys=m.getAccountKeys({addressLookupTableAccounts:tables});
