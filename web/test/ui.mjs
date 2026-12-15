@@ -206,7 +206,7 @@ try {
  await click("settings");await fill("setRpc","invalid");await click("setSave");await visible("#setError");
  await page.keyboard.press("Escape");await click("theme");
  stage="docs";
- await page.goto(base+"/docs#swaps");assert.equal(await page.locator("article section").count(),V2_ENABLED?17:12);
+ await page.goto(base+"/docs#swaps");assert.equal(await page.locator("article section").count(),V2_ENABLED?18:12);
  assert.equal(await text("exampleMin"),"39.288889 B");
  await page.locator("#tradeSize").press("End");assert.notEqual(await text("exampleMin"),"39.288889 B");
  await click("resetTrade");assert.equal(await text("exampleResult"),"39.486321 B");

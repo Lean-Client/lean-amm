@@ -57,3 +57,37 @@ export async function uploadProject(body, sign, request = fetch, origin = locati
   }
   return { uri: result.uri, image: result.image };
 }
+
+// Pinata's single-block CIDv1 raw files commit to SHA-256 of the exact
+// bytes. Never treat UnixFS (dag-pb) CIDs as simple file hashes.
+export const rawPin = id => typeof id==="string" && /^bafkrei[a-z2-7]{52}$/.test(id);
+export const publicRead = id => rawPin(id) ? endpoint + "?cid=" + id : "";
+export async function rawId(bytes) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  const alphabet="abcdefghijklmnopqrstuvwxyz234567";
+  let id="b", n=0, bits=0;
+  for (const byte of [1,0x55,0x12,32,...digest]) {
+    bits=(bits<<8)|byte; n+=8;
+    while(n>=5) { n-=5; id+=alphabet[(bits>>>n)&31]; }
+  }
+  if(n)id+=alphabet[(bits<<(5-n))&31];
+  return id;
+}
+
+export function projectDocument({name,symbol,description,website,twitter,telegram},image,mime) {
+  const links = Object.fromEntries(Object.entries({website,twitter,telegram}).filter(([,link])=>link));
+  return {name,symbol,description,image,showName:true,...links,...(website && {external_url:website}),
+    extensions:links,properties:{category:"image",files:[{uri:image,type:mime}]}};
+}
+
+// Used only after a successful authenticated upload. If public gateways
+// are still propagating the JSON, check the exact file against its returned
+// content ID. Never synthesize a document for an arbitrary user URL.
+export async function matchPinnedDocument(result,body) {
+  const id=result.uri.split("/").pop();
+  if(!rawPin(id) || !pinned(result.image))return null;
+  const mime=/^data:(image\/(?:png|jpeg|gif|webp));base64,/.exec(body.image)?.[1];
+  if(!mime)return null;
+  const doc=projectDocument(body,result.image,mime);
+  return await rawId(encoder.encode(JSON.stringify(doc)))===id ? doc : null;
+}

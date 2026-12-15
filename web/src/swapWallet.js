@@ -7,7 +7,7 @@ import { LIGHTHOUSE, swapAssertion } from "./v2deployment.js";
 
 export { LIGHTHOUSE };
 const BUDGET="ComputeBudget111111111111111111111111111111";
-const check=(ok,message="The wallet changed the swap instructions or account permissions. Nothing was sent.")=>{
+const check=(ok,message="The wallet changed the instructions or account permissions. Nothing was sent.")=>{
   if(!ok)throw Error(message);
 };
 
@@ -62,7 +62,7 @@ export function compareSwap(original,returned,tables=[]) {
 
 export async function signSwap(original,bytes,signers,{tables=[],simulate,reviewFee,current=()=>{}}={}) {
   const wire=Buffer.from(bytes);
-  check(wire.length<=1232,"Wallet checks made this swap too large. Refresh the route. Nothing was sent.");
+  check(wire.length<=1232,"Wallet checks made this transaction too large. Nothing was sent.");
   const tx=VersionedTransaction.deserialize(wire),m=tx.message;
   check(wire.equals(Buffer.from(tx.serialize())) && tx.signatures.length===1+signers.length &&
     m.header.numRequiredSignatures===tx.signatures.length && tx.signatures.slice(1).every(sig=>!sig.some(Boolean)));
@@ -75,7 +75,7 @@ export async function signSwap(original,bytes,signers,{tables=[],simulate,review
     "The signature does not match the connected wallet. Nothing was sent.");
   current();
   if(!message.equals(reviewed)){
-    check(simulate,"The wallet changed the reviewed swap. Nothing was sent.");
+    check(simulate,"The wallet changed the reviewed transaction. Nothing was sent.");
     await simulate(new VersionedTransaction(m),details);
     current();
     if(details.fee>details.previousFee){

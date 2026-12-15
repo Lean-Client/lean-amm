@@ -2,6 +2,7 @@
 // 3c52029 (wallet limits), 6f8f0a1 (scheduled SOL and USDC), f861cc0 (native v2).
 // Native creator settings have separate program IDs and build hashes.
 // No program, recipient or instruction from a URL.
+import {compareSwap,LIGHTHOUSE} from "./swapWallet.js";
 import {Buffer} from "buffer";
 import {PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction} from "@solana/web3.js";
 
@@ -72,18 +73,24 @@ export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token
 }
 export function receiptPacket(base64) {
   try {
-    if(typeof base64!=="string"||base64.length>1400)return false;
+    if(typeof base64!=="string"||base64.length>1644)return false;
     const bytes=Buffer.from(base64,"base64");
-    if(bytes.toString("base64")!==base64||bytes[0]!==1||bytes[65]!==128)return false;
+    if(bytes.length>1232||bytes.toString("base64")!==base64||bytes[0]!==1||bytes[65]!==128)return false;
     const tx=VersionedTransaction.deserialize(bytes), m=tx.message;
-    if(m.addressTableLookups.length||m.header.numRequiredSignatures!==1||m.compiledInstructions.length>3)return false;
-    const last=m.compiledInstructions.at(-1), program=m.staticAccountKeys[last.programIdIndex];
+    if(m.addressTableLookups.length||m.header.numRequiredSignatures!==1||!bytes.equals(Buffer.from(tx.serialize())))return false;
+    // Locate the receipt instruction independently of wallet annotations.
+    // compareSwap validates every excluded instruction against the original
+    // accounts and checks exact privileges, instructions and recipients.
+    const core=m.compiledInstructions.filter(ix=>![LIGHTHOUSE,"ComputeBudget111111111111111111111111111111"]
+      .includes(String(m.staticAccountKeys[ix.programIdIndex])));
+    const last=core.at(-1), program=m.staticAccountKeys[last.programIdIndex];
     if(!releases.has(String(program))||last.data.length!==1||![5,6,7,8].includes(last.data[0]))return false;
     const [sale,receipt,owner,,vault,mint,,token]=last.accountKeyIndexes.map(i=>m.staticAccountKeys[i]);
     const usdc=last.data[0]===6||last.data[0]===8;
     const exact=receiptMessage({program,sale,receipt,owner,mint,vault,token,usdc,kind:last.data[0]>=7?"refund":"claim",
-      create:m.compiledInstructions.length===(usdc?3:2)},m.recentBlockhash);
-    return bytes.subarray(65).equals(Buffer.from(exact.serialize()));
+      create:core.length===(usdc?3:2)},m.recentBlockhash);
+    compareSwap(exact,m);
+    return true;
   } catch { return false; }
 }
 export function receiptSimulation(params) {

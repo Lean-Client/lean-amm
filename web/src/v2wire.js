@@ -3,6 +3,7 @@
 // follow solana-message and solana-transaction 5.1.0 (wincode).
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { Buffer } from "buffer";
+import { LIGHTHOUSE, swapAssertion } from "./v2deployment.js";
 
 export const V1_MAX_SIZE = 4096;
 export const V1_LOADED_BYTES = 64*1024*1024;
@@ -186,14 +187,54 @@ export async function verifyV1(expectedPartialWire,walletSignedWire) {
   return Uint8Array.from(Buffer.concat([actual.message,...actual.signatures]));
 }
 
-// The payer signs first. Never use a temporary signer for an edited packet.
-export async function finishV1(expected,returned,signers) {
-  const a=inspectV1(expected), b=inspectV1(returned);
-  check(a.message.equals(b.message) && a.signatures.every(s=>!s.some(Boolean)) &&
-    b.signatures.slice(1).every(s=>!s.some(Boolean)) &&
-    await signedBy(b.signerKeys[0],b.message,b.signatures[0]),"Wallet changed the launch or returned an invalid signature");
-  const complete=await partialSignV1(returned,signers);
-  return verifyV1(expected,complete);
+// Compare account roles, not compiled indexes. An inserted Lighthouse
+// program can move the other readonly keys without changing their meaning.
+function launchIntent(info) {
+  const {message,accountKeys,signerKeys,instructions}=info;
+  const terms=[],roles=[];
+  let guards=0;
+  for(const ix of instructions){
+    const accounts=ix.keys.map(k=>name(k.pubkey));
+    if(name(ix.programId)===LIGHTHOUSE){
+      check(swapAssertion(ix.data,accounts) && !accounts.includes(LIGHTHOUSE),
+        "Unsupported Lighthouse check. Nothing was sent.");
+      guards++;
+    } else terms.push([name(ix.programId),accounts,ix.data.toString("hex")]);
+  }
+  for(const [i,key] of accountKeys.entries()){
+    const signer=i<signerKeys.length;
+    const writable=signer ? i<signerKeys.length-message[2] : i<accountKeys.length-message[3];
+    if(name(key)===LIGHTHOUSE)check(guards && !signer && !writable);
+    else roles.push([name(key),signer,writable]);
+  }
+  return JSON.stringify([info.blockhash,signerKeys.map(name),roles.sort(),terms,
+    info.heapSize,info.loadedAccountsDataSizeLimit,message.readUInt32LE(4)]);
+}
+
+// The payer signs first. Revalidate wallet changes before any local signer.
+export async function finishV1(expected,returned,signers,{simulate,current=()=>{},reviewFee}={}) {
+  const wire=Uint8Array.from(returned);
+  const a=inspectV1(expected), b=inspectV1(wire);
+  check(a.signatures.every(s=>!s.some(Boolean)) && b.signatures.slice(1).every(s=>!s.some(Boolean)) &&
+    a.signerKeys[0].equals(b.signerKeys[0]) && await signedBy(a.signerKeys[0],b.message,b.signatures[0]),
+    "Wallet changed the signer or returned an invalid signature. Nothing was sent.");
+  current();
+  if(!a.message.equals(b.message)){
+    check(simulate && launchIntent(a)===launchIntent(b) && b.computeUnitLimit>0 && b.computeUnitLimit<=1400000,
+      "The wallet changed the launch instructions. Nothing was sent.");
+    const unsigned=wire.slice();
+    unsigned.fill(0,b.message.length);
+    await simulate({message:b.message.slice(),serialize:()=>unsigned});
+    current();
+    if(b.priorityFee>a.priorityFee){
+      check(reviewFee && await reviewFee(b.priorityFee,a.priorityFee,false),
+        "The priority fee was not approved. Nothing was sent.");
+      current();
+    }
+  }
+  const complete=await partialSignV1(wire,signers);
+  current();
+  return verifyV1(wire,complete);
 }
 
 export function base64V1(wire) {

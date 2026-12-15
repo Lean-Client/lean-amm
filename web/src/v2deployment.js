@@ -138,6 +138,19 @@ function canonical(createHash,program,seeds,candidate) {
   return false;
 }
 
+// Only assertion calls on the same accounts may accompany a launch. The
+// full packet, including every guard, is simulated and signed unchanged.
+function launchCore(instructions,names) {
+  const core=instructions.filter(ix=>ix.id!==LIGHTHOUSE);
+  const used=new Set(core.flatMap(ix=>ix.a));
+  const guards=instructions.filter(ix=>ix.id===LIGHTHOUSE);
+  valid(names.includes(LIGHTHOUSE)===(guards.length>0));
+  for(const i of used) valid(names[i]!==LIGHTHOUSE);
+  for(const ix of guards) valid(swapAssertion(ix.d,ix.a) &&
+    ix.a.every(i=>used.has(i) && names[i]!==COMPUTE));
+  return core;
+}
+
 function pagePacket(bytes,signers,createHash,simulation=false) {
   valid(V2_ENABLED && bytes.length<=1232 && bytes[0]===signers);
   let at=1+64*signers;
@@ -157,8 +170,9 @@ function pagePacket(bytes,signers,createHash,simulation=false) {
   const hash=read(32);
   if (simulation) valid(!v0 && !hash.some(Boolean));
   const n=bytes[at++];
-  valid(n>=3 && n<=(signers===3 ? 12 : 9));
-  const writable=i=>i<count-ro, used=new Set(), instructions=[];
+  valid(n>=3 && n<=64);
+  const writable=i=>i<count-ro, used=new Set();
+  let instructions=[];
   for (let i=0; i<n; i++) {
     const p=bytes[at++], indexes=[...read(bytes[at++])];
     valid(p<count && !writable(p) && indexes.every(j=>j<count));
@@ -172,6 +186,7 @@ function pagePacket(bytes,signers,createHash,simulation=false) {
     instructions.push({p,id:names[p],a:indexes,d:read(length)});
   }
   valid(used.size===count && (v0 ? at+1===bytes.length && bytes[at]===0 : at===bytes.length));
+  if (signers>1) instructions=launchCore(instructions,names);
   if (signers!==3 || instructions[0].id===COMPUTE) {
     const limit=instructions.shift();
     valid(limit.id===COMPUTE && !limit.a.length && limit.d.length===5 && limit.d[0]===2 &&
@@ -214,7 +229,7 @@ function metadataText(d) {
 // Both the compatibility setup and the single-transaction launch use the
 // same fixed SPL mint, immutable metadata and creator token accounts.
 function checkMintSetup({keys,names,writable,instructions,ata},createHash,single) {
-  valid(instructions.length===5 && names.length===(single ? 18 : 11));
+  valid(instructions.length===5 && names.length===(single ? 18 : 11)+Number(names.includes(LIGHTHOUSE)));
   const [create,init,meta,recipient,quote]=instructions;
   const asset=create.a[1];
   valid(asset>0 && asset<(single ? 4 : 2));
@@ -309,11 +324,11 @@ export function v2AtomicLaunch(bytes,createHash) {
 
 // Solana v1 (SIMD-0385), scoped to atomicLaunchTx in v2launch.js. The
 // versioned message starts at byte zero. Four signatures follow its payload.
-export function v2LaunchV1(bytes,createHash,verifySignature,addresses=null) {
+export function v2LaunchV1(bytes,createHash,verifySignature,addresses=null,recheck=false) {
   try {
     valid(V2_ENABLED && bytes.length<=4096 && bytes[0]===129 && bytes[1]===4 &&
-      bytes[2]===0 && bytes[3]===7 && bytes.readUInt32LE(4)===15 &&
-      (bytes[40]===15 || bytes[40]===16) && bytes[41]===18);
+      bytes[2]===0 && bytes[3]===bytes[41]-11 && bytes.readUInt32LE(4)===15 &&
+      bytes[40]>=15 && bytes[40]<=64 && (bytes[41]===18 || bytes[41]===19));
     let at=42;
     const end=bytes.length-4*64;
     const read=n=>{
@@ -321,26 +336,30 @@ export function v2LaunchV1(bytes,createHash,verifySignature,addresses=null) {
       at+=n;
       return bytes.subarray(at-n,at);
     };
-    const keys=Array.from({length:18},()=>read(32)), names=keys.map(address);
+    const keys=Array.from({length:bytes[41]},()=>read(32)), names=keys.map(address);
     valid(new Set(names).size===keys.length);
     const writable=i=>i<11;
     const cfg=read(16);
     valid(cfg.readBigUInt64LE(0)<=BigInt(Number.MAX_SAFE_INTEGER) &&
-      cfg.readUInt32LE(8)===600000 && cfg.readUInt32LE(12)===64*1024*1024);
+      (addresses ? cfg.readUInt32LE(8)===600000 : cfg.readUInt32LE(8)>0 && cfg.readUInt32LE(8)<=1400000) &&
+      cfg.readUInt32LE(12)===64*1024*1024);
     const headers=Array.from({length:bytes[40]},()=>read(4));
-    const used=new Set(), instructions=headers.map(h=>{
+    const used=new Set(), calls=headers.map(h=>{
       const p=h[0], a=[...read(h[1])], d=read(h.readUInt16LE(2));
       valid(!writable(p) && p<keys.length && a.every(i=>i<keys.length));
       for (const i of [p,...a]) used.add(i);
       return {p,id:names[p],a,d};
     });
     valid(used.size===keys.length && at===end);
+    const instructions=launchCore(calls,names);
     const packet=decodedPacket(keys,names,writable,instructions,createHash);
     const setup=checkMintSetup({...packet,instructions:instructions.slice(0,5)},createHash,true);
     const pool=checkLaunchPool({...packet,instructions:instructions.slice(5)},createHash,true);
     const {asset,market,va,vb,pos,nft,owned,source,quote,quoteAccount}=pool;
     valid(setup.asset===asset && setup.supply===source && setup.pricing===quote && setup.deposit===quoteAccount);
-    if (addresses) {
+    if (recheck) {
+      valid(!addresses && !verifySignature && bytes.subarray(8,40).some(Boolean) && !bytes.subarray(end).some(Boolean));
+    } else if (addresses) {
       valid(!bytes.subarray(8,40).some(Boolean) && !bytes.subarray(end).some(Boolean));
       valid([asset,market,va,vb,pos,nft,owned,source,setup.metadata].every((id,i)=>addresses[i]===names[id]));
     } else {

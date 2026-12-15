@@ -1,6 +1,6 @@
 // Fetch only the public gateway paths for immutable IPFS references. A creator
 // can also provide an existing IPFS file without signing an upload message.
-import { pinned, uploadProject } from "./projectUpload.js";
+import { pinned, uploadProject, publicRead, matchPinnedDocument } from "./projectUpload.js";
 const gateway = "https://gateway.pinata.cloud/ipfs/";
 const gateways = [gateway, "https://ipfs.io/ipfs/", "https://dweb.link/ipfs/"];
 export const asIpfs = input => {
@@ -40,9 +40,11 @@ export function problem(f) {
 }
 
 async function read(ipfs, max, request) {
-  for (const base of gateways) {
+  const id=ipfs.slice(gateway.length), urls=gateways.map(base=>base+id);
+  if(publicRead(id))urls.splice(1,0,publicRead(id));
+  for (const url of urls) {
     try {
-      const response = await request(base + ipfs.slice(gateway.length), {
+      const response = await request(url, {
         credentials:"omit", referrerPolicy:"no-referrer", signal:AbortSignal.timeout(5500),
       });
       if (!response.ok || Number(response.headers.get("content-length")) > max) {
@@ -76,7 +78,13 @@ export async function readDocument(address, request=fetch) {
 export async function checkFiles(address, expected = null, request = fetch) {
   const uri = asIpfs(address);
   if (!uri) throw Error("Use an IPFS metadata link with a single file CID.");
-  const doc = await readDocument(uri, request);
+  let doc;
+  try { doc = await readDocument(uri, request); }
+  catch (error) {
+    if(!expected?.art || !error.message.includes("not available yet"))throw error;
+    doc=await matchPinnedDocument({uri,image:expected.image},{...expected,image:expected.art});
+    if(!doc)throw error;
+  }
   const image = asIpfs(doc?.image);
   if (!image || image === uri || !doc.name || !doc.symbol) throw Error("Use metadata JSON with a name, ticker and IPFS image.");
   const fields = { name:doc.name, symbol:doc.symbol, description:doc.description ?? "",

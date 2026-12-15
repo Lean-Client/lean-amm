@@ -92,9 +92,11 @@ function pageTransaction(base64,simulation=false) {
 function pageSimulation(params) {
   if (!V2_ENABLED || !Array.isArray(params) || params.length!==2) return false;
   const [raw,options]=params;
-  if (typeof raw!=="string" || raw.length>1644 || options?.encoding!=="base64" ||
+  if (typeof raw!=="string" || raw.length>5464 || options?.encoding!=="base64" ||
       options.sigVerify!==false || options.commitment!=="confirmed" || Object.keys(options).length!==3) return false;
   const b=Buffer.from(raw,"base64"), count=b[0], header=1+64*count;
+  // Re-simulate a wallet-edited launch only with all signature slots empty.
+  if (count===129) return b.toString("base64")===raw && v2LaunchV1(b,createHash,null,null,true);
   if (!count || count>3 || b.length>1232 || b.toString("base64")!==raw ||
       (b[header]!==count && !(b[header]===128 && b[header+1]===count && b.at(-1)===0)) ||
       b.subarray(1,header).some(Boolean)) return false;

@@ -1,6 +1,10 @@
 import {PublicKey, SYSVAR_CLOCK_PUBKEY as clock, VersionedTransaction} from "@solana/web3.js";
 import {USDC, spl, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
 
+// Only transactions assembled and simulated from a live receipt may take
+// the receipt path. A version number alone cannot distinguish a swap.
+const payments = new WeakSet();
+export const isReceiptTransaction = tx => payments.has(tx);
 const loader=new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
 const mainnet="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const check=ok=>{if(!ok)throw Error("This presale or receipt changed. Refresh the portfolio and review it again.");};
@@ -138,5 +142,6 @@ export async function payment(c,owner,r,current) {
   const {value}=await c.simulateTransaction(tx,{commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:true});
   check(current()&&value?.err===null);
   const ensureCurrent=()=>check(current());
+  payments.add(tx);
   return {tx,signers:[],beforeSign:ensureCurrent,ensureCurrent};
 }

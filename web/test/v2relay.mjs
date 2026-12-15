@@ -5,7 +5,7 @@ import { receiptPacket, receiptSimulation, receiptScan } from "../src/presaleWir
 import { existsSync, readFileSync } from "node:fs";
 import vm from "node:vm";
 import { createHash, verify as verifySignature } from "node:crypto";
-import { buildV1, inspectV1, stampV1, partialSignV1, verifyV1, base64V1 } from "../src/v2wire.js";
+import { finishV1, buildV1, inspectV1, stampV1, partialSignV1, verifyV1, base64V1 } from "../src/v2wire.js";
 import { verifyLaunchSimulation } from "../src/v2simulation.js";
 import { hookChain } from "./v2-hook-fixture.mjs";
 import { launchMintTx, launchPoolTx, atomicLaunchTx, LSOL, USDC, WSOL } from "../src/v2launch.js";
@@ -265,7 +265,28 @@ for (const options of [{lock:false},{lock:true},{...custom,quote:USDC,lock:true}
     return {value:{err:"offline"}};
   }},draft,payer),/simulate/);
   assert(sim);
-  single.push({checked,sim});
+  const original=stampV1(draft.wire,p.mintA.toBase58());
+  const guarded=async (target,tag=6)=>{
+    const instructions=[...inspectV1(original).instructions,guard(target,tag,6)];
+    const wire=stampV1(buildV1(payer,instructions,30000,600000),p.mintA.toBase58());
+    const info=inspectV1(wire);
+    wire.set(new Uint8Array(await crypto.subtle.sign("Ed25519",payerKeys.privateKey,info.message)),info.message.length);
+    return wire;
+  };
+  let recheck,reviewed=false;
+  const walletOptions={
+    simulate:async packet=>{
+      const bytes=packet.serialize();
+      assert(inspectV1(bytes).signatures.every(sig=>!sig.some(Boolean)));
+      recheck=[base64V1(bytes),{encoding:"base64",sigVerify:false,commitment:"confirmed"}];
+    },reviewFee:(next,prior)=>{reviewed=next>prior;return true;}
+  };
+  await assert.rejects(finishV1(original,await guarded(payer,0),draft.signers,walletOptions),/Lighthouse/);
+  await assert.rejects(finishV1(original,await guarded(payerKey),draft.signers,walletOptions),/changed/);
+  assert(!recheck);
+  const approved=Buffer.from(await finishV1(original,await guarded(payer),draft.signers,walletOptions));
+  assert(recheck && reviewed);
+  single.push({checked,sim,approved,recheck});
 }
 const hook=hookChain(v2);
 const pool=await V.fetchPool(hook.connection,v2,hook.pool);
@@ -358,7 +379,16 @@ for (const railway of withServer?[false,true]:[false]) for (const gate of railwa
   await sends(txBytes([plain(p.mintA)]),false);
   await sends(txBytes([v1Call,plain(p.mintA)]),false);
   for (const built of packets) await sends(txBytes(built.tx.instructions),gate);
-  for (const {checked,sim} of single) {
+  for (const launch of [setup,basicSetup]) {
+    await sends(txBytes([...launch.tx.instructions,guard(wallet)]),gate);
+    await sends(txBytes([...launch.tx.instructions,guard(wallet,1)]),false);
+    await sends(txBytes([...launch.tx.instructions,guard(payerKey)]),false);
+  }
+  for (const {checked,sim,approved,recheck} of single) {
+    await sends(approved,gate);
+    assert.equal(!!await relay("simulateTransaction",recheck),gate);
+    assert(!await relay("simulateTransaction",[approved.toString("base64"),recheck[1]]));
+    await sends(Buffer.from(recheck[0],"base64"),false);
     await sends(checked,gate);
     assert.equal(!!await relay("simulateTransaction",sim),gate,"Only gated v1 launch simulations are allowed");
     for (const offset of [0,1,3,4,40,41,42,618,626,630,checked.length-1]) {

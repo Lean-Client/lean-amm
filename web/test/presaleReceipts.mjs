@@ -1,9 +1,10 @@
+import {signSwap,LIGHTHOUSE} from "../src/swapWallet.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {readFileSync} from "node:fs";
-import {PublicKey,VersionedTransaction} from "@solana/web3.js";
+import {ComputeBudgetProgram,Keypair,TransactionMessage,TransactionInstruction,PublicKey,VersionedTransaction} from "@solana/web3.js";
 import {USDC,releases,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
-import {payment,presale,position,readPresales} from "../src/presaleReceipts.js";
+import {isReceiptTransaction,payment,presale,position,readPresales} from "../src/presaleReceipts.js";
 import {proofTotals} from "../src/portfolioExtras.js";
 import {TOKEN,TOKEN_2022} from "../src/amm.js";
 
@@ -137,6 +138,8 @@ test("only a frozen, byte-identical release can simulate a receipt, with no sign
     let active=true;
     const prepare=()=>payment(c,owner,r,()=>active);
     const tx=await prepare();
+    assert(isReceiptTransaction(tx.tx));
+    assert(!isReceiptTransaction(VersionedTransaction.deserialize(tx.tx.serialize())));
     if(usdc){
       assert.equal(tx.tx.message.compiledInstructions.at(-1).data[0],state===1?8:6);
       qa.data[108]=2;await assert.rejects(prepare());qa.data[108]=1;
@@ -181,5 +184,34 @@ test("only scheduled sales wait at full capacity, with exact currency validation
       assert(view().usdc);
       assert.equal(presale(la,program,sale,now+1n).phase,"finalize");
     }
+  }
+});
+
+test("portfolio payments retain supported wallet checks and exclude unrelated actions",async()=>{
+  const signer=Keypair.generate(), owner=signer.publicKey;
+  const program=new PublicKey([...releases.keys()][0]);
+  for(const kind of ["claim","refund"]){
+    const message=receiptMessage({program,owner,sale,receipt,mint,vault,token:TOKEN,kind,create:true},blockhash);
+    const edit=(target,tag)=>{
+      const t=TransactionMessage.decompile(message);
+      t.instructions.unshift(ComputeBudgetProgram.setComputeUnitPrice({microLamports:12}));
+      t.instructions.push(new TransactionInstruction({programId:new PublicKey(LIGHTHOUSE),
+        keys:[{pubkey:target,isSigner:false,isWritable:false}],data:Buffer.from([tag,6,0,0])}));
+      const tx=new VersionedTransaction(t.compileToV0Message());
+      tx.sign([signer]);
+      return tx.serialize();
+    };
+    let checked=0;
+    const wire=await signSwap(message,edit(owner,6),[],{
+      simulate:async packet=>{
+        assert(packet.signatures.every(sig=>!sig.some(Boolean)));
+        assert(receiptSimulation([Buffer.from(packet.serialize()).toString("base64"),
+          {encoding:"base64",sigVerify:false,commitment:"confirmed",replaceRecentBlockhash:true}]));
+        checked++;
+      },reviewFee:()=>true});
+    assert.equal(checked,1);
+    assert(receiptPacket(Buffer.from(wire).toString("base64")));
+    assert(!receiptPacket(Buffer.from(edit(owner,1)).toString("base64")));
+    assert(!receiptPacket(Buffer.from(edit(key(80),6)).toString("base64")));
   }
 });
