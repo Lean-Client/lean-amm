@@ -1,7 +1,7 @@
 // Read-only valuation tests with a fixed exchange rate and no network.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { launchTerms, openingValue, poolValue, usdRate, warmLaunchPrices } from "../src/launchValuation.js";
+import { launchTerms, launchQuote, openingValue, poolValue, usdRate, warmLaunchPrices, warmRaisePrices } from "../src/launchValuation.js";
 import { SOL, TRUSTED } from "../src/dayPrices.js";
 import { launchCurve } from "../src/v2curve.js";
 const mint = ticker=>Object.keys(TRUSTED).find(m=>TRUSTED[m]===ticker);
@@ -72,7 +72,7 @@ test("One-sided launches use effective reserves and whole supply for each shape"
   assert.equal(poolValue({supply:3n,virtualA:1n,virtualB:2n,dec:0},{usd:100}),"≈ $150");
 });
 
-test("Pages share one anonymous public read and ignore private or arbitrary mints",async t=>{
+test("Pages share one anonymous public read for standard raises",async t=>{
   const orig=global.fetch;
   t.after(()=>{global.fetch=orig;});
   let reads=0;
@@ -86,4 +86,90 @@ test("Pages share one anonymous public read and ignore private or arbitrary mint
   await Promise.all([new Promise(warmLaunchPrices),new Promise(warmLaunchPrices)]);
   assert.equal(reads,1);
   assert.equal(openingValue(sale).text,"≈ $9.75K–$48.8K");
+});
+
+test("A custom raise gets only its own mint price, denominated in its exact decimals",async t=>{
+  const key="DwUBj9zxuzD8KfFc5NRV2EoAh79FN8Kvya86mZPy6QzY";
+  const custom={...sale,currency:"SPL",quote_mint:key,quote_decimals:8,quote_symbol:"USDC",wallet_cap:"0.00000001"};
+  const feed={observed:now,quotes:{[key]:{usd:2,decimals:8}}};
+  assert.deepEqual(launchQuote(custom),{mint:key,dec:8,label:"DwUB…6QzY"});
+  assert.deepEqual(launchTerms(custom),["0.00000001 DwUB…6QzY per wallet"]);
+  assert.deepEqual(launchTerms({...custom,quote_token_program:"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}),
+    ["Token-2022 raise","0.00000001 DwUB…6QzY per wallet"]);
+  assert.equal(launchQuote({...custom,quote_mint:mint("USDT"),quote_decimals:6}).label,"USDT");
+  const stable={...custom,quote_mint:mint("USDC"),quote_decimals:6,
+    quote_token_program:"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"};
+  assert.equal(launchQuote(stable).label,"USDC");
+  assert.equal(launchQuote({...stable,quote_decimals:8}),null);
+  assert.equal(launchQuote({...stable,quote_token_program:"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}),null);
+  assert.equal(openingValue(custom,feed,now).text,"≈ $195–$975");
+  for(const data of [sample,{...feed,observed:now-180001},{observed:now,quotes:{[key]:{usd:1,decimals:6}}},
+    {observed:now,quotes:{[key]:{usd:-1,decimals:8}}}]){
+    assert.equal(openingValue(custom,data,now).text,"≈ 97.5–488 DwUB…6QzY");
+  }
+  const invalid=[{currency:"USDC"},{currency:"SOL"},{quote_mint:SOL},{quote_mint:mint("USDC")},{quote_token_program:key},
+    {quote_mint:key+"?private=1"},{mint:key},{quote_decimals:-1},{quote_decimals:256},{quote_decimals:"8"}]
+    .map(x=>({...custom,...x}));
+  for(const malformed of invalid)assert.equal(launchQuote(malformed),null);
+  const original=global.fetch;
+  t.after(()=>{global.fetch=original;});
+  const reads=[];
+  global.fetch=async(url,opts)=>{
+    reads.push([url,opts.credentials,opts.redirect]);
+    return Response.json(feed);
+  };
+  let refreshes=0;
+  const update=()=>{refreshes++;};
+  await Promise.all([warmRaisePrices([sale,...invalid,custom,custom],update),warmRaisePrices([custom],update)]);
+  assert.deepEqual(reads,[["/api/market?feed=raise&mint="+key,"omit","error"]]);
+  assert.equal(refreshes,1);
+  assert.equal(openingValue(custom).text,"≈ $195–$975");
+});
+
+test("homepage keeps valid sales visible when a custom quote is malformed or unpriced",async t=>{
+  const originalFetch=global.fetch;
+  t.after(()=>{
+    global.fetch=originalFetch;
+    delete global.document;
+    delete global.IntersectionObserver;
+  });
+  class Element{
+    children=[];
+    setAttribute(){}
+    append(...children){this.children.push(...children);}
+    replaceChildren(...children){this.children=children;}
+  }
+  const ids={lcPresales:new Element(),lcSales:new Element(),lcSaleStatus:new Element()};
+  global.document={documentElement:{hasAttribute:()=>true},createElement:()=>new Element(),
+    getElementById:id=>ids[id],addEventListener(){}};
+  let show;
+  global.IntersectionObserver=class {
+    constructor(cb){show=()=>cb([{isIntersecting:true}]);}
+    observe(){}
+  };
+  const {bindPresales}=await import("../src/presales.js");
+  const row={...sale,phase:"open",full:false,opens:"2026-01-01",closes:"2026-01-03",presale:mint("USDT"),
+    launcher:mint("USDC"),mint:mint("JUP")};
+  const custom={...row,presale:mint("lSOL"),quote_mint:mint("LEAN"),currency:"SPL",
+    quote_symbol:"fake",quote_decimals:9,raised:"0.000000001"};
+  const requests=[];
+  global.fetch=async url=>{
+    requests.push(url);
+    // Do not schedule a polling timer once the first render completes.
+    global.document.hidden=true;
+    if(url==="/presales.json")return Response.json({cluster:"mainnet-beta",unreadable:0,
+      presales:[{...custom,quote_mint:"invalid"},custom,row]});
+    return Response.json({observed:Date.now(),quotes:{}});
+  };
+  bindPresales();
+  show();
+  await new Promise(resolve=>setImmediate(resolve));
+  const [first,second]=ids.lcSales.children;
+  assert.equal(first.href,"/presales/"+custom.presale);
+  assert.equal(first.children[2].title,"Raise mint "+custom.quote_mint);
+  assert.equal(first.children[2].children[0].textContent,"0.000000001 / 250 LEAN raised");
+  assert.match(first.children[3].children[1].textContent,/LEAN$/);
+  assert.equal(second.href,"/presales/"+row.presale);
+  assert.match(ids.lcSaleStatus.textContent,/couldn’t/);
+  assert.deepEqual(requests.filter(url=>url.includes("raise")),["/api/market?feed=raise&mint="+custom.quote_mint]);
 });

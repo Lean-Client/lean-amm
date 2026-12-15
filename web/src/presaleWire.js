@@ -44,24 +44,36 @@ const instantPrograms = [
   ["FpnV6qn7CRAUhQc4Fg5mQD3yUMQtfFF12tQz1FUuynuy", 4, "5008caa5e73f05018e5a2cb1e5b13c0fd2cefebcb3bf5c0e1f7fde661f97f843", 77616],
   ["ArnRnxywPpBsQSKDJK2qZ7R9N4ejL7A3aASnNGfPwnAQ", 5, "3098ca71c5d702f66bacfc8527719fa830aaedb9b47464d22b61625c8391fee4", 87424],
 ];
-export function splitPin(program,venue,hash,size,instant=false) {
+// Token-only releases. The initialized quote vault binds each mint.
+const quotePrograms = [
+  // [program, venue, executable SHA-256, byte length]
+  ["5XiJXq8mK4BEfEwg5RwFi2TgbA1XSAMbFntVpTxMHmAo", 2, "ded626580f07ea3eff74798aeee2f20738b9bb144d2b054b00fd46de4dcadbad", 72432],
+  ["88gNoDFRZaEYUuif8oXqbeAF8gxtNgQBqwyMSZvwNZFn", 3, "527fc7e5faf35244b9c3a8a64fb73ab2b04bdc1d24c4b83697aac880c56d1e46", 68400],
+  ["CFwz4jvPshhhRHYw2ZjcKHyis9k3kwtypdqUAWhuBgES", 4, "54a5628930b59959b21204234c38114f6fc9aea1d5cf5afbd30b6efe5aa8fb2d", 94744],
+  ["4YKAW6raRYzvARoMnQJYatactzJza19CfQadfmgijKTp", 5, "1033d87626b58e1769748b05db63de5a0e5e0ab6bc1aa15319721d7bba8ff17a", 86864],
+];
+export function splitPin(program,venue,hash,size,instant=false,quoteMint=false) {
   if(![2,3,4,5].includes(venue)||typeof program!=="string"||new PublicKey(program).toBase58()!==program||
     program===String(SystemProgram.programId)||typeof hash!=="string"||!/^[a-f0-9]{64}$/.test(hash)||
-    !Number.isSafeInteger(size)||size<=0||typeof instant!=="boolean")throw Error("Invalid Fair Launch split release.");
-  return [program,{venue,capped:null,hash,size,scheduled:true,creator:venue===4,customSplit:true,...(instant?{instant:true}:{})}];
+    !Number.isSafeInteger(size)||size<=0||typeof instant!=="boolean"||typeof quoteMint!=="boolean"||
+    (quoteMint&&!instant))throw Error("Invalid Fair Launch split release.");
+  return [program,{venue,capped:null,hash,size,scheduled:true,creator:venue===4,customSplit:true,...(instant?{instant:true}:{}),
+    ...(quoteMint?{quoteMint:true}:{})}];
 }
-for(const programs of [splitPrograms,instantPrograms]){
+for(const programs of [splitPrograms,instantPrograms,quotePrograms]){
   const venues=new Set();
   for(const [program,venue,hash,size] of programs){
-    const [address,pin]=splitPin(program,venue,hash,size,programs===instantPrograms);
+    const [address,pin]=splitPin(program,venue,hash,size,programs!==splitPrograms,programs===quotePrograms);
     if(releases.has(address)||venues.has(venue))throw Error("Duplicate Fair Launch split release.");
     venues.add(venue);
     releases.set(address,pin);
   }
 }
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
+export const wsol = new PublicKey("So11111111111111111111111111111111111111112");
+export const native2022 = new PublicKey("9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP");
 export const spl = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-const extended = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+export const extended = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const ata = new PublicKey("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 const keysOnly=(x,allowed)=>x && Object.keys(x).every(k=>allowed.includes(k));
 const pk = x => new PublicKey(x);
@@ -80,11 +92,15 @@ export function receiptScan([program,opts,...rest]){
 export const saleAuthority=(sale,program)=>PublicKey.findProgramAddressSync([Buffer.from("auth"),sale.toBytes()],program);
 export const ownToken=(owner,mint,token)=>PublicKey.findProgramAddressSync([owner.toBytes(),token.toBytes(),mint.toBytes()],ata)[0];
 
-// Reconstruct the exact message for the original contributor. USDC uses the
-// recorded sale authority's associated vault and the owner's canonical ATA.
-export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token,create,usdc=false},recentBlockhash) {
+// Only the token-only releases take an explicit quote mint and vault.
+// The recipient is always the contributor's associated token account.
+export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token,create,usdc=false,
+  quoteMint=usdc?USDC:null,quoteVault,quoteProgram=spl},recentBlockhash) {
   const release=releases.get(String(program));
-  if(!release||(usdc&&!release.scheduled)||!["claim","refund"].includes(kind)||
+  if(!release||(quoteMint&&!release.scheduled)||!["claim","refund"].includes(kind)||
+    (release.quoteMint&&!quoteMint)||(usdc&&!quoteMint?.equals(USDC))||
+    (quoteMint&&(!release.quoteMint&&!quoteMint.equals(USDC)||quoteMint.equals(wsol)||quoteMint.equals(native2022)||quoteMint.equals(SystemProgram.programId)||
+      kind==="claim"&&quoteMint.equals(mint)))||
     new Set([program,sale,receipt,owner].map(String)).size!==4)throw Error("Invalid receipt.");
   const all=[], fixed=[sale,receipt,owner].map(k=>meta(k,true));
   const [authority]=saleAuthority(sale,program);
@@ -97,12 +113,16 @@ export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token
     if(!token.equals(spl)&&!token.equals(extended))throw Error("Unexpected token program.");
     fixed.push(destination(mint,token,create),meta(vault,true),meta(mint),meta(authority),meta(token));
   }
-  if(usdc){
-    fixed.push(destination(USDC,spl,true),meta(ownToken(authority,USDC,spl),true),meta(USDC));
+  if(quoteMint){
+    if(!quoteProgram.equals(spl)&&!(release.quoteMint&&release.creator&&quoteProgram.equals(extended)&&!quoteMint.equals(USDC)))
+      throw Error("Unexpected raise token program.");
+    const source=quoteVault??ownToken(authority,quoteMint,quoteProgram);
+    if(!release.quoteMint&&!source.equals(ownToken(authority,USDC,spl)))throw Error("Invalid USDC vault.");
+    fixed.push(destination(quoteMint,quoteProgram,true),meta(source,true),meta(quoteMint));
     if(kind==="refund")fixed.push(meta(authority));
-    fixed.push(meta(spl));
+    fixed.push(meta(quoteProgram));
   }
-  all.push(ix(program,fixed,kind==="claim"?(usdc?6:5):(usdc?8:7)));
+  all.push(ix(program,fixed,kind==="claim"?(quoteMint?6:5):(quoteMint?8:7)));
   return new TransactionMessage({payerKey:owner,recentBlockhash,instructions:all}).compileToV0Message();
 }
 export function receiptPacket(base64) {
@@ -119,10 +139,13 @@ export function receiptPacket(base64) {
       .includes(String(m.staticAccountKeys[ix.programIdIndex])));
     const last=core.at(-1), program=m.staticAccountKeys[last.programIdIndex];
     if(!releases.has(String(program))||last.data.length!==1||![5,6,7,8].includes(last.data[0]))return false;
-    const [sale,receipt,owner,,vault,mint,,token]=last.accountKeyIndexes.map(i=>m.staticAccountKeys[i]);
-    const usdc=last.data[0]===6||last.data[0]===8;
-    const exact=receiptMessage({program,sale,receipt,owner,mint,vault,token,usdc,kind:last.data[0]>=7?"refund":"claim",
-      create:core.length===(usdc?3:2)},m.recentBlockhash);
+    const keys=last.accountKeyIndexes.map(i=>m.staticAccountKeys[i]);
+    const [sale,receipt,owner,,vault,mint,,token]=keys;
+    const claim=last.data[0]<7, quoted=last.data[0]===6||last.data[0]===8;
+    const exact=receiptMessage({program,sale,receipt,owner,mint,vault,token,kind:claim?"claim":"refund",
+      quoteMint:quoted?keys[claim?10:5]:null,quoteVault:quoted?keys[claim?9:4]:null,
+      quoteProgram:quoted?keys[claim?11:7]:spl,
+      create:core.length===(quoted?3:2)},m.recentBlockhash);
     compareSwap(exact,m);
     return true;
   } catch { return false; }

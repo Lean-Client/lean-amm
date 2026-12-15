@@ -1,10 +1,9 @@
-import { openingValue, warmLaunchPrices, launchTerms } from "./launchValuation.js";
+import { openingValue, warmLaunchPrices, warmRaisePrices, launchTerms, launchQuote, quoteAmount } from "./launchValuation.js";
 import { short } from "./tokens.js";
 
 const client = globalThis.document?.documentElement?.hasAttribute("data-client");
 const origin = client ? "/presales" : "https://launch.leanclient.app";
 const key = value => typeof value === "string" && /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
-const number = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6 });
 const date = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 function element(tag, text) {
@@ -14,12 +13,13 @@ function element(tag, text) {
 }
 
 function row(sale) {
-  const { presale, mint, launcher, raised, maximum, currency, phase, full, opens, closes } = sale;
+  const { presale, mint, launcher, raised, maximum, phase, full, opens, closes } = sale;
+  const quote=launchQuote(sale);
   const filled = phase === "filled", open = phase === "open" || filled;
   const when = Date.parse(open ? closes : opens);
   if (![presale, mint, launcher].every(key) || (!open && phase !== "notice") || (filled && full !== true) ||
-      !["SOL", "USDC"].includes(currency) || !Number.isFinite(when) ||
-      ![raised, maximum].every(value => typeof value === "string" && /^[0-9]+(?:[.][0-9]+)?$/.test(value) &&
+      !quote || !Number.isFinite(when) ||
+      ![raised, maximum].every(value => typeof value === "string" && /^[0-9]{1,22}(?:[.][0-9]{1,255})?$/.test(value) &&
         Number.isFinite(Number(value))) || Number(maximum) <= 0) throw Error("Invalid presale");
   const link = element("a");
   link.className = "lc-sale";
@@ -39,7 +39,8 @@ function row(sale) {
   meter.max = Number(maximum);
   meter.value = Math.min(Number(raised), meter.max);
   meter.setAttribute("aria-label", "Progress toward hard cap");
-  progress.append(element("small", `${number.format(raised)} / ${number.format(maximum)} ${currency} raised`), meter);
+  if(sale.currency==="SPL")progress.title="Raise mint "+quote.mint;
+  progress.append(element("small", `${quoteAmount(raised)} / ${quoteAmount(maximum)} ${quote.label} raised`), meter);
   const valuation = element("span");
   valuation.className = "lc-opening";
   const valueText=element("b"), price=element("small");
@@ -55,7 +56,7 @@ function row(sale) {
     price.hidden = !price.textContent;
   }
   updateValue();
-  return { link, updateValue };
+  return { link, updateValue, sale };
 }
 
 // Refresh only when the homepage preview is in view. A failed scan must
@@ -79,10 +80,19 @@ export function bindPresales() {
       const data = await response.json();
       if (data.cluster !== "mainnet-beta" || !Array.isArray(data.presales) ||
           !Number.isInteger(data.unreadable) || data.unreadable < 0) throw Error();
-      const entries = data.presales.slice(0, 3).map(row);
+      const entries=[];
+      let unreadable=data.unreadable;
+      for(const sale of data.presales.slice(0,12)){
+        try{entries.push(row(sale));}catch{unreadable++;}
+        if(entries.length===3)break;
+      }
       rows.replaceChildren(...entries.map(entry => entry.link));
-      if (entries.length) warmLaunchPrices(() => entries.forEach(entry => entry.updateValue()));
-      status.textContent = data.unreadable ? "Some Fair Launches couldn’t be read" :
+      if (entries.length) {
+        const refresh=()=>entries.forEach(entry=>entry.updateValue());
+        warmLaunchPrices(refresh);
+        void warmRaisePrices(entries.map(entry=>entry.sale),refresh);
+      }
+      status.textContent = unreadable ? "Some Fair Launches couldn’t be read" :
         entries.length ? "Live & upcoming" : "No live or upcoming Fair Launches";
     } catch {
       rows.replaceChildren();

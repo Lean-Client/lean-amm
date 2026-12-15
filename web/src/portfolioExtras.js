@@ -1,5 +1,7 @@
 import * as tokens from "./tokens.js";
 import {readPresales,payment} from "./presaleReceipts.js";
+import {quoteLabel} from "./launchValuation.js";
+import {extended} from "./presaleWire.js";
 
 const client = globalThis.document?.documentElement?.hasAttribute("data-client");
 const launches=client?"/presales":"https://launch.leanclient.app", proofs=client?"":"https://proofs.leanclient.app";
@@ -8,6 +10,10 @@ const proofMarket="AE7m5Xh5aSFEBLsxV2Jukm87yswsC7QnNAt8iSvLkJEj";
 const stages={claim:"Launched",cancelled:"Reclaimed",refund:"Refunds open",upcoming:"Upcoming",filled:"Full · waiting for the scheduled close",open:"Open",finalize:"Ready to finalize"};
 const sig=s=>typeof s==="string"&&/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(s);
 const amount=(raw,dp=9)=> {
+  if(raw>0n&&dp>24){
+    const digits=raw.toString(),fraction=digits.slice(1).replace(/0+$/,"");
+    return digits[0]+(fraction?"."+fraction:"")+"e"+(digits.length-1-dp);
+  }
   const scale=10n**BigInt(dp);
   const tail=(raw%scale).toString().padStart(dp,"0").replace(/0+$/,"");
   return (raw/scale).toLocaleString("en-US")+(tail?"."+tail:"");
@@ -93,16 +99,18 @@ async function saleList(ctx) {
   const labels=[];
   const entries=rows.map(r=>{
     const sale=launches+"/"+r.sale, title=link(sale,"","pf-item-link");
-    title.title="Mint "+r.mint;
+    const quoteKind=r.quoteProgram?.equals(extended)?"Token-2022":"SPL";
+    title.title="Mint "+r.mint+(r.quoteMint?" · "+quoteKind+" raise mint "+r.quoteMint:"");
     const tokensLabel=()=>{title.textContent=(r.receipt?"":"Created · ")+clean(tokens.label(r.mint))};
     labels.push(tokensLabel);tokensLabel();
-    const quote=value=>amount(value,r.usdc?6:9)+(r.usdc?" USDC":" SOL");
+    const quote=value=>amount(value,r.quoteDecimals)+" "+quoteLabel(r.quoteMint);
     const memo=(r.receipt?quote(r.amount)+" contributed":quote(r.raised)+" raised") +
       (r.opensImmediately?" · Opened at announcement":"")+
       (r.customSplit?" · Custom token split":"")+
       (r.capBps?" · "+r.capBps/100+"% wallet limit · "+quote(r.limit)+" now":"")+
       (r.customToken?" · Custom token controls":"");
     const destination=link(sale,ready(r)?"Review ↗":"View ↗");
+    if(r.quoteFrozen&&!r.tokenOnlyClaim)return line(title,memo+" · Raise vault frozen by the token issuer",destination);
     if(!ready(r))return line(title,memo+" · "+stages[r.phase],destination);
     const claim=r.phase==="claim";
     if(claim && r.customToken) return line(title,"Custom token · review transfer rules before claiming",link(sale,"Review claim ↗"));
@@ -113,7 +121,8 @@ async function saleList(ctx) {
     button.type="button";button.setAttribute("aria-label",action+" "+details+" for "+tokens.short(r.mint));
     const d=line(title,details+" · Receipt "+tokens.short(r.receipt),button);
     const caption=d.firstChild;
-    caption.append(el("small",null,claim?"To your wallet. A new token account may need SOL for rent.":"To your wallet. Network fees apply."),destination);
+    if(r.quoteFrozen)caption.append(el("small",null,"The raise vault is frozen. This claim pays sale tokens only."));
+    caption.append(el("small",null,claim||r.quoteMint?"To your wallet. A new token account may need SOL for rent.":"To your wallet. Network fees apply."),destination);
     button.onclick=async()=>{
       const active=()=>current()&&!signal.aborted&&button.isConnected;
       if(!active())return;

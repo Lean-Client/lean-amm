@@ -4,7 +4,7 @@ import test from "node:test";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {ComputeBudgetProgram,Keypair,TransactionMessage,TransactionInstruction,PublicKey,VersionedTransaction} from "@solana/web3.js";
-import {USDC,releases,splitPin,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
+import {USDC,wsol,native2022,releases,splitPin,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
 import {isReceiptTransaction,payment,presale,position,readPresales} from "../src/presaleReceipts.js";
 import {proofTotals} from "../src/portfolioExtras.js";
 import {TOKEN,TOKEN_2022} from "../src/amm.js";
@@ -14,6 +14,7 @@ const owner=key(3),sale=key(4),mint=key(5),vault=key(6),receipt=key(7);
 const blockhash=String(key(15)), genesis="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const now=BigInt(Math.floor(Date.now()/1000));
 const account=(owner,data,executable=false)=>({owner,data,executable});
+const legacy=[...releases].filter(([,pin])=>!pin.quoteMint);
 const clock=account(new PublicKey("Sysvar1111111111111111111111111111111111111"),Buffer.alloc(40));
 clock.data.writeBigInt64LE(now,32);
 async function fixture(address,state=2) {
@@ -38,8 +39,11 @@ async function fixture(address,state=2) {
 test("only fixed mainnet programs and wallet account filters",()=>{
   const earlier=[...releases.values()].filter(r=>!r.customSplit);
   const splits=[...releases.values()].filter(r=>r.customSplit&&!r.instant);
-  const instant=[...releases.values()].filter(r=>r.instant);
-  assert.equal(releases.size,25);
+  const instant=[...releases.values()].filter(r=>r.instant&&!r.quoteMint);
+  const quotes=[...releases.values()].filter(r=>r.quoteMint);
+  assert.equal(legacy.length,25);
+  assert.deepEqual(quotes.map(r=>r.venue).sort(),[2,3,4,5]);
+  assert(quotes.every(r=>r.instant&&r.customSplit&&r.scheduled&&r.capped===null&&r.creator===(r.venue===4)));
   assert.deepEqual(instant.map(r=>r.venue).sort(),[2,3,4,5]);
   assert(instant.every(r=>r.customSplit && r.scheduled && r.capped===null && r.creator===(r.venue===4)));
   assert.deepEqual(splits.map(r=>r.venue).sort(),[2,3,4,5]);
@@ -57,7 +61,7 @@ test("only fixed mainnet programs and wallet account filters",()=>{
   }
 });
 test("claim, refund and optional ATA only, preserving fee payer and recipient",()=>{
-  for(const address of releases.keys())for(const token of [TOKEN,TOKEN_2022])for(const kind of ["claim","refund"])for(const create of [false,true]){
+  for(const [address] of legacy)for(const token of [TOKEN,TOKEN_2022])for(const kind of ["claim","refund"])for(const create of [false,true]){
     const program=new PublicKey(address);
     const m=receiptMessage({program,owner,mint,vault,receipt,sale,token,kind,create},blockhash);
     const encode=()=>Buffer.from(new VersionedTransaction(m).serialize()).toString("base64");
@@ -83,7 +87,7 @@ test("claim, refund and optional ATA only, preserving fee payer and recipient",(
   }
 });
 test("claim and refund amounts use integer floors and a wallet-bound receipt",async()=>{
-  for(const address of releases.keys())for(const state of [1,2,3]){
+  for(const [address] of legacy)for(const state of [1,2,3]){
     const {la,rc,id,program}=await fixture(address,state);
     const launch=presale(la,program,sale,now);
     const p=await position(rc,id,launch,owner);
@@ -149,7 +153,16 @@ async function simulateReceipt(address,pin,state,usdc,image){
     assert(!isReceiptTransaction(VersionedTransaction.deserialize(tx.tx.serialize())));
     if(usdc){
       assert.equal(tx.tx.message.compiledInstructions.at(-1).data[0],state===1?8:6);
-      qa.data[108]=2;await assert.rejects(prepare());qa.data[108]=1;
+      qa.data[108]=2;await assert.rejects(prepare());
+      if(state===2){
+        la.data.writeBigUInt64LE(40n,256);
+        const noExcess=await position(rc,id,presale(la,program,sale,now),owner);
+        assert.equal(noExcess.back,0n);
+        assert.equal(noExcess.tokenOnlyClaim,false);
+        await assert.rejects(payment(c,owner,noExcess,()=>true));
+        la.data.writeBigUInt64LE(50n,256);
+      }
+      qa.data[108]=1;
       const destination=ownToken(owner,USDC,TOKEN);
       const keys=tx.tx.message.staticAccountKeys;
       const i=keys.findIndex(p=>p.equals(destination));
@@ -163,7 +176,7 @@ async function simulateReceipt(address,pin,state,usdc,image){
     assert.equal(simulations,1);
 }
 test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
-  for(const [address,pin] of releases)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
+  for(const [address,pin] of legacy)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
     const filename=pin.customSplit ? (pin.instant?"lean_launch_instant_":"lean_launch_split_")+["","","cpmm","damm","creator","dlmm"][pin.venue]+".so" :
       pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
     await simulateReceipt(address,pin,state,usdc,readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename));
@@ -271,7 +284,7 @@ test("only indexed net payments count once",()=>{
 });
 
 test("only scheduled sales wait at full capacity, with exact currency validation",async()=>{
-  for(const [address,pin] of releases){
+  for(const [address,pin] of legacy){
     const {program,la,auth}=await fixture(address,1);
     la.data.writeBigUInt64LE(now+1n,192);
     la.data.writeBigUInt64LE(40n,256);
@@ -316,4 +329,176 @@ test("portfolio payments retain supported wallet checks and exclude unrelated ac
     assert(!receiptPacket(Buffer.from(edit(owner,1)).toString("base64")));
     assert(!receiptPacket(Buffer.from(edit(key(80),6)).toString("base64")));
   }
+});
+
+async function simulateQuote(address,pin,image,state,quote,dec,quoteProgram=TOKEN,extensions=[]){
+  const {program,la,rc,id,auth}=await fixture(address,state);
+  const loader=new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
+  const pd=PublicKey.findProgramAddressSync([program.toBytes()],loader)[0];
+  const p=account(loader,Buffer.alloc(36),true),d=account(loader,Buffer.alloc(45+pin.size));
+  p.data.writeUInt32LE(2);p.data.set(pd.toBytes(),4);
+  d.data.writeUInt32LE(3);d.data.set(image,45);
+  const ma=account(TOKEN,Buffer.alloc(82)),va=account(TOKEN,Buffer.alloc(165));
+  ma.data.set([6,1],44);va.data.set(mint.toBytes());va.data.set(auth.toBytes(),32);va.data.writeBigUInt64LE(800n,64);
+  const extended=quoteProgram.equals(TOKEN_2022);
+  const qm=account(quoteProgram,Buffer.alloc(82)),qa=account(quoteProgram,Buffer.alloc(extended&&state!==3?170:165));
+  qm.data.set([dec,1],44);qm.data[0]=1;qm.data[46]=1;
+  if(extensions.length){
+    qm.data=Buffer.concat([qm.data,Buffer.alloc(83),Buffer.from([1])]);
+    for(const type of extensions){
+      const payload=Buffer.alloc(type===18?64:80);
+      if(type===19)payload.set(quote.toBytes(),32);
+      qm.data=Buffer.concat([qm.data,Buffer.from([type,0,payload.length,0]),payload]);
+    }
+  }
+  if(qa.data.length===170)qa.data.set([2,7,0,0,0],165);
+  qa.data.set(quote.toBytes());qa.data.set(auth.toBytes(),32);qa.data[108]=1;qa.data.writeBigUInt64LE(50n,64);
+  const source=state===3?key(64):ownToken(auth,quote,quoteProgram);
+  const dest=ownToken(owner,quote,quoteProgram);
+  la.data[9]=1;la.data[13]=dec;la.data.set(source.toBytes(),80);
+  const accounts=new Map([[program,p],[pd,d],[sale,la],[receipt,rc],[mint,ma],[vault,va],[quote,qm],[source,qa]]
+    .map(([key,data])=>[String(key),data]));
+  let simulations=0;
+  const c={getGenesisHash:()=>genesis,
+    getProgramAccounts:(k,opts)=>!k.equals(program)?[]:opts.filters[0].dataSize===80?
+      [{pubkey:id,account:rc}]:[{pubkey:sale,account:la}],
+    getMultipleAccountsInfo(keys,commitment){
+      assert.equal(commitment,"finalized");
+      return keys.map(k=>String(k)==="SysvarC1ock11111111111111111111111111111111"?clock:accounts.get(String(k))??null);
+    },
+    getAccountInfo:k=>String(k)==="SysvarC1ock11111111111111111111111111111111"?clock:null,
+    getLatestBlockhash:()=>({blockhash}),
+    simulateTransaction(tx,cfg){
+      simulations++;
+      assert(receiptSimulation([Buffer.from(tx.serialize()).toString("base64"),{...cfg,encoding:"base64"}]));
+      return {value:{err:null}};
+    }};
+  const scan=()=>readPresales(c,owner,new AbortController().signal);
+  const {rows,incomplete}=await scan();
+  assert.equal(incomplete,false);
+  assert.equal(rows.length,2);
+  for(const row of rows){
+    assert.equal(row.quoteDecimals,dec);
+    assert.equal(row.usdc,quote.equals(USDC));
+    assert(row.quoteMint.equals(quote)&&row.quoteVault.equals(source)&&row.quoteProgram.equals(quoteProgram));
+  }
+  const r=rows.find(row=>row.receipt);
+  assert.equal(r.tokens,state===2?80n:0n);
+  assert.equal(r.back,state===2?1n:5n);
+  const prepare=(row=r)=>payment(c,owner,row,()=>true);
+  const {tx}=await prepare();
+  const tail=tx.message.compiledInstructions.at(-1);
+  assert.equal(tail.data[0],state===2?6:8);
+  const keys=tail.accountKeyIndexes.map(i=>tx.message.staticAccountKeys[i]);
+  const offset=state===2?8:3;
+  assert(keys[offset].equals(dest)&&keys[offset+1].equals(source)&&keys[offset+2].equals(quote));
+  assert(keys.at(-1).equals(quoteProgram));
+  for(const slot of [offset,offset+2]){
+    const i=tail.accountKeyIndexes[slot],prior=tx.message.staticAccountKeys[i];
+    tx.message.staticAccountKeys[i]=key(66);
+    assert(!receiptPacket(Buffer.from(tx.serialize()).toString("base64")));
+    tx.message.staticAccountKeys[i]=prior;
+  }
+  for(const changes of [{quoteVault:key(78)},{quoteMint:key(72)},{quoteDecimals:dec+1},{back:0n}])
+    await assert.rejects(prepare({...r,...changes}));
+  const forged=account(quoteProgram,Buffer.from(qa.data));
+  accounts.set(String(dest),forged);
+  await assert.rejects(prepare());
+  accounts.delete(String(dest));
+  for(const [buf,i] of [[qa.data,0],[qa.data,32],[qa.data,72],[qa.data,129],[qa.data,109],
+    [qm.data,44],[qm.data,45],[la.data,13],[la.data,80],[d.data,45],[d.data,12]]){
+    buf[i]^=1;await assert.rejects(prepare());buf[i]^=1;
+  }
+  const target=account(quoteProgram,Buffer.from(qa.data));
+  target.data.set(owner.toBytes(),32);
+  target.data[108]=2;
+  accounts.set(String(dest),target);
+  await assert.rejects(prepare({...r,tokenOnlyClaim:true}));
+  qa.data[108]=2;
+  assert((await scan()).rows.every(row=>row.quoteFrozen));
+  await assert.rejects(prepare(),/frozen/);
+  let expected=1;
+  if(state===2){
+    // Both an exactly filled sale and a pro rata receipt with less than
+    // one unit of excess dispense only sale tokens. Keep every other check.
+    for(const raised of [40n,41n]){
+      la.data.writeBigUInt64LE(raised,256);
+      const row=(await scan()).rows.find(row=>row.receipt);
+      assert.equal(row.back,0n);
+      assert.equal(row.tokenOnlyClaim,true);
+      for(const [sourceState,destState] of [[2,2],[2,1],[1,2]]){
+        qa.data[108]=sourceState;
+        target.data[108]=destState;
+        await prepare(row);
+        expected++;
+      }
+      qa.data[108]=2;
+      for(const [bytes,i] of [[qa.data,0],[qa.data,32],[qa.data,72],[qa.data,129],[qa.data,108],
+        [target.data,0],[target.data,32],[target.data,108],[qm.data,44]]){
+        bytes[i]^=1;await assert.rejects(prepare(row));bytes[i]^=1;
+      }
+    }
+    la.data.writeBigUInt64LE(50n,256);
+  }
+  accounts.delete(String(dest));
+  qa.data[108]=1;
+  if(qa.data.length===170){
+    qa.data[166]=2;await assert.rejects(prepare());qa.data[166]=7;
+  }
+  if(extensions.length){
+    const original=Buffer.from(qm.data);
+    for(const type of [1,12,14,20]){
+      qm.data[166]=type;await assert.rejects(prepare());
+    }
+    qm.data=Buffer.from(original);
+    qm.data[168]++;await assert.rejects(prepare());
+    qm.data=Buffer.from(original);
+    if(extensions.includes(19)){
+      const start=extensions[0]===19?166:234;
+      qm.data[start+4+32]^=1;await assert.rejects(prepare());
+      qm.data=Buffer.from(original);
+    }
+    qm.data=Buffer.concat([original,original.subarray(166)]);
+    await assert.rejects(prepare());
+    qm.data=original;
+  }
+  qm.owner=extended?TOKEN:TOKEN_2022;
+  const bad=await scan();
+  assert(bad.incomplete&&!bad.rows.length);
+  await assert.rejects(prepare());
+  assert.equal(simulations,expected);
+}
+
+test("new quote release reads the recorded vault and simulates claims and refunds only for the original account",async()=>{
+  for(const venue of [2,3,4,5]){
+    const filename="lean_launch_quote_"+["","","cpmm","damm","creator","dlmm"][venue]+".so";
+    const image=process.env.LEAN_LAUNCH_BUILDS?readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename):Buffer.alloc(80,venue);
+    const hash=createHash("sha256").update(image).digest("hex");
+    const pinned=[...releases].find(([,pin])=>pin.venue===venue&&pin.quoteMint);
+    if(process.env.LEAN_LAUNCH_BUILDS){
+      assert.equal(pinned[1].size,image.length);
+      assert.equal(pinned[1].hash,hash);
+    }
+    const [address,pin]=process.env.LEAN_LAUNCH_BUILDS?pinned:
+      splitPin(String(key(80+venue)),venue,hash,image.length,true,true);
+    const temporary=!releases.has(address);
+    if(temporary)releases.set(address,pin);
+    try{
+      for(const [state,quote,dec] of [[1,key(70),8],[2,key(70),8],[3,key(71),0],[2,USDC,6]]){
+        await simulateQuote(address,pin,image,state,quote,dec);
+      }
+      const program=new PublicKey(address);
+      if(venue===4){
+        for(const [state,types] of [[1,[]],[2,[18]],[3,[19]],[2,[18,19]],[1,[19,18]]]){
+          await simulateQuote(address,pin,image,state,key(74),8,TOKEN_2022,types);
+        }
+      }else assert.throws(()=>receiptMessage({program,owner,sale,receipt,kind:"refund",
+        quoteMint:key(74),quoteProgram:TOKEN_2022},blockhash));
+      for(const quoteMint of [null,mint,wsol,native2022]){
+        assert.throws(()=>receiptMessage({program,owner,sale,receipt,mint,vault,token:TOKEN,kind:"claim",quoteMint},blockhash));
+      }
+    }finally{if(temporary)releases.delete(address);}
+  }
+  const program=new PublicKey(legacy.find(([,pin])=>pin.instant)[0]);
+  assert.throws(()=>receiptMessage({program,owner,sale,receipt,kind:"refund",quoteMint:key(70)},blockhash));
 });

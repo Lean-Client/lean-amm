@@ -270,6 +270,28 @@ const feeds = new Map([
 // history, with a fixed origin, fixed page size and chart intervals.
 const intervals = new Map([["60","minute/1"],["300","minute/5"],["900","minute/15"],
   ["3600","hour/1"],["14400","hour/4"],["86400","day/1"]]);
+// Look up only a public mint, without wallet data, amounts or an RPC URL.
+// Keep the provider and comparison mint fixed. Decimals are checked again
+// against the chain by each client before displaying a conversion.
+const raiseFeeds = new Map();
+function raiseFeed(query) {
+  const {mint}=query;
+  if(Object.keys(query).length!==2 || !isKey(mint) || decode(mint).length!==32)return;
+  if(!raiseFeeds.has(mint)){
+    if(raiseFeeds.size>=128)raiseFeeds.delete(raiseFeeds.keys().next().value);
+    raiseFeeds.set(mint,{seconds:60,read:async signal=>{
+      const sol=POPULAR[0];
+      const rows=await json("https://api.jup.ag/price/v3?ids="+[...new Set([sol,mint])].join(","),signal);
+      const q=rows?.[mint], reference=rows?.[sol]?.blockId;
+      const fresh=Number.isSafeInteger(reference) && reference>0 && Number.isSafeInteger(q?.blockId) &&
+        q.blockId>0 && q.blockId>=reference-2250 && q.blockId<=reference+150;
+      const valid=fresh && Number.isFinite(q.usdPrice) && q.usdPrice>0 &&
+        Number.isInteger(q.decimals) && q.decimals>=0 && q.decimals<=255;
+      return {observed:Date.now(),quotes:valid ? {[mint]:{usd:q.usdPrice,decimals:q.decimals}} : {}};
+    }});
+  }
+  return raiseFeeds.get(mint);
+}
 const histories = new Map();
 function historyFeed(query) {
   const {feed,pool,interval,side}=query;
@@ -300,10 +322,10 @@ export default async function handler(req, res) {
     return res.status(405).json({ error:"GET required" });
   }
   const query=req.query||{};
-  const feed = Object.keys(query).length===1 ? feeds.get(query.feed) : historyFeed(query);
+  const feed = query.feed==="raise" ? raiseFeed(query) : Object.keys(query).length===1 ? feeds.get(query.feed) : historyFeed(query);
   if (!feed) return res.status(400).json({ error:"Unknown feed" });
-  // Public, fixed mint prices only. The launch pages use this read across hosts.
-  if (req.query.feed === "prices") res.setHeader("Access-Control-Allow-Origin", "*");
+  // Public price data only. The launch pages use this read across hosts.
+  if (query.feed === "prices" || query.feed === "raise") res.setHeader("Access-Control-Allow-Origin", "*");
   try {
     if (!feed.pending || feed.until <= Date.now()) {
       feed.until = Date.now() + feed.seconds * 1000;

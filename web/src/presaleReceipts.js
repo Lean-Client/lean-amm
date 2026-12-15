@@ -1,5 +1,5 @@
 import {PublicKey, SYSVAR_CLOCK_PUBKEY as clock, VersionedTransaction} from "@solana/web3.js";
-import {USDC, spl, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
+import {USDC, wsol, native2022, spl, extended, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
 
 // Only transactions assembled and simulated from a live receipt may take
 // the receipt path. A version number alone cannot distinguish a swap.
@@ -25,16 +25,64 @@ function contribution(account,program,owner){
   check(pk(d,40).equals(owner)&&word(d,72)>0n);
   return {sale:pk(d,8),amount:word(d,72)};
 }
-export function presale(account,program,sale,time) {
+// Only the creator venue can accept Token-2022 raise assets. The launch
+// permits exact transfers with no executable hooks, taxes or delegates.
+function quoteMintLayout(bytes,program,mint){
+  if(bytes.length===82)return true;
+  if(!program.equals(extended)||bytes.length<170||bytes.length===355||bytes[165]!==1||bytes.subarray(82,165).some(Boolean))return false;
+  const seen=new Set();
+  for(let pos=166;pos<bytes.length;){
+    if(pos===355&&bytes.length===357)return bytes.readUInt16LE(pos)===0;
+    if(pos+4>bytes.length)return false;
+    const type=bytes.readUInt16LE(pos),size=bytes.readUInt16LE(pos+2);
+    pos+=4;
+    if(seen.has(type)||pos+size>bytes.length)return false;
+    if(type===18){if(size!==64)return false;}
+    else if(type===19){if(size<80||!pk(bytes,pos+32).equals(mint))return false;}
+    else return false;
+    seen.add(type);
+    pos+=size;
+  }
+  return true;
+}
+const quoteAccountLayout=(d,program)=>d.length===165||
+  (program.equals(extended)&&d.length===170&&d[165]===2&&d.readUInt32LE(166)===7);
+
+// Resolve a custom mint from the recorded vault. The public sales feed is
+// display-only and is never a source of addresses for the wallet.
+function quoteAssets(d,release,authority,assets) {
+  const quoteDecimals=d[13];
+  if(d[9]===0) {
+    check(!release.quoteMint&&quoteDecimals===9);
+    return {usdc:false,quoteDecimals,quoteMint:null,quoteVault:null};
+  }
+  check(release.scheduled&&d[9]===1);
+  const quoteVault=pk(d,80);
+  if(!release.quoteMint){
+    check(quoteDecimals===6&&quoteVault.equals(ownToken(authority,USDC,spl)));
+    return {usdc:true,quoteDecimals,quoteMint:USDC,quoteVault,quoteProgram:spl};
+  }
+  const source=assets?.get(String(quoteVault)),v=source?.data,quoteProgram=source?.owner;
+  check(source&&!source.executable&&(quoteProgram.equals(spl)||release.creator&&quoteProgram.equals(extended))&&
+    quoteAccountLayout(v,quoteProgram)&&
+    (v[108]===1||v[108]===2)&&pk(v,32).equals(authority)&&
+    [72,109,129].every(offset=>v.readUInt32LE(offset)===0));
+  const quoteMint=pk(v,0),mint=assets.get(String(quoteMint)),m=mint?.data;
+  check(!quoteMint.equals(wsol)&&!quoteMint.equals(native2022)&&!quoteMint.equals(pk(d,16))&&
+    mint&&!mint.executable&&mint.owner.equals(quoteProgram)&&
+    quoteMintLayout(m,quoteProgram,quoteMint)&&m[45]===1&&m[44]===quoteDecimals&&m.readUInt32LE(0)<=1&&m.readUInt32LE(46)<=1);
+  const usdc=quoteMint.equals(USDC);
+  check(!usdc||quoteDecimals===6&&quoteProgram.equals(spl));
+  return {usdc,quoteDecimals,quoteMint,quoteVault,quoteProgram,quoteFrozen:v[108]===2};
+}
+export function presale(account,program,sale,time,assets) {
   const release=releases.get(String(program));
   const d=data(account,program,744,0x3148434e55414c4cn);
   const [authority,bump]=saleAuthority(sale,program);
   const stored=BigInt(d.readUInt32LE(356))+(BigInt(d.readUInt32LE(372))<<32n);
-  const usdc=d[9]===1;
-  const quoteVault=usdc?ownToken(authority,USDC,spl):null;
-  check(!usdc||release?.scheduled&&pk(d,80).equals(quoteVault));
   check(release&&release.venue===d[10]&&(release.capped===null||release.capped===!!stored)&&bump===d[8]&&d[9]<=1&&
-        [1,2,3].includes(d[11])&&d[13]===(usdc?6:9)&&d[12]<=18&&d[600]<=1);
+        [1,2,3].includes(d[11])&&d[12]<=18&&d[600]<=1);
+  const quote=quoteAssets(d,release,authority,assets);
   const start=word(d,184),end=word(d,192),deadline=word(d,200),soft=word(d,208),hard=word(d,216);
   const sold=word(d,224),raised=word(d,256),used=word(d,272);
   check(end>start&&deadline>=end&&hard>=soft&&soft>0n&&sold>0n);
@@ -48,7 +96,8 @@ export function presale(account,program,sale,time) {
   const capBps=release.creator||release.venue===5 ? d.readUInt16LE(14) : 0;
   if(release.customSplit){
     check(capBps===d.readUInt16LE(14));
-    if(!capBps&&stored)check(stored>=(usdc?1000000n:10000000n)&&stored<=hard);
+    const minimum=quote.usdc?1000000n:quote.quoteMint?1n:10000000n;
+    if(!capBps&&stored)check(stored>=minimum&&stored<=hard);
   }
   if(capBps) check(capBps<=10000 && stored>0n && stored===soft*BigInt(capBps)/10000n);
   const limit=capBps ? (raised>soft?raised:soft)*BigInt(capBps)/10000n : stored;
@@ -60,7 +109,7 @@ export function presale(account,program,sale,time) {
   const customSplit=!!release.customSplit && (!release.instant || word(d,232)!==sold*word(d,448)/10000n);
   return {sale,program,authority,owner:pk(d,112),mint:pk(d,16),vault:pk(d,48),decimals:d[12],
     phase,limit,capBps,customToken,customSplit,opensImmediately:!!release.instant&&start===announced,
-    sold,raised,used,usdc,quoteVault};
+    sold,raised,used,...quote};
 }
 export async function position(account,receipt,row,owner) {
   const {amount,sale}=contribution(account,row.program,owner);
@@ -70,9 +119,42 @@ export async function position(account,receipt,row,owner) {
     check(amount<=row.limit&&receipt.equals(await PublicKey.createWithSeed(owner,seed,row.program)));
   }
   const claim=row.phase==="claim";
-  return {...row,receipt,amount,tokens:claim?amount*row.sold/row.raised:0n,
-    back:claim?amount*(row.raised-row.used)/row.raised:
-      ["cancelled","refund"].includes(row.phase)?amount:0n};
+  const back=claim?amount*(row.raised-row.used)/row.raised:
+    ["cancelled","refund"].includes(row.phase)?amount:0n;
+  // The quote family skips the quote transfer when this individual
+  // receipt rounds to zero excess. Earlier USDC programs still require it.
+  const tokenOnlyClaim=claim&&back===0n&&releases.get(String(row.program))?.quoteMint===true;
+  return {...row,receipt,amount,tokens:claim?amount*row.sold/row.raised:0n,back,tokenOnlyClaim};
+}
+
+// Deduplicate vaults and mints for receipts and created launches. Unavailable
+// accounts affect only their own rows and are reported as incomplete below.
+async function readAssets(c,records,signal) {
+  const assets=new Map();
+  async function read(keys){
+    const unique=[...new Set(keys.map(String))].map(k=>new PublicKey(k));
+    for(let i=0;i<unique.length;i+=80){
+      signal.throwIfAborted();
+      const batch=unique.slice(i,i+80);
+      try{
+        const accounts=await c.getMultipleAccountsInfo(batch,"finalized");
+        batch.forEach((key,j)=>assets.set(String(key),accounts[j]));
+      }catch{signal.throwIfAborted();}
+    }
+  }
+  const vaults=[];
+  for(const {account,program} of records){
+    if(!releases.get(String(program))?.quoteMint)continue;
+    try{vaults.push(pk(data(account,program,744,0x3148434e55414c4cn),80));}catch{}
+  }
+  await read(vaults);
+  const mints=[];
+  for(const asset of assets.values()){
+    if(asset&&(asset.owner.equals(spl)||asset.owner.equals(extended))&&quoteAccountLayout(asset.data,asset.owner))
+      mints.push(pk(asset.data,0));
+  }
+  await read(mints);
+  return assets;
 }
 
 // Scan only the two account layouts for this wallet. Each result must match
@@ -97,18 +179,21 @@ export async function readPresales(c,owner,signal) {
   await Promise.all([worker(),worker(),worker()]);
   signal.throwIfAborted();
   const time=now(await c.getAccountInfo(clock,"finalized"));
+  const funded=[];
   for(let i=0;i<receipts.length;i+=80){
     signal.throwIfAborted();
     const batch=receipts.slice(i,i+80);
     try{
       const sales=await c.getMultipleAccountsInfo(batch.map(r=>r.sale),"finalized");
-      for(const [j,r] of batch.entries())try{
-        rows.push(await position(r.account,r.pubkey,presale(sales[j],r.program,r.sale,time),owner));
-      }catch{incomplete=true;}
+      batch.forEach((r,j)=>funded.push({account:sales[j],program:r.program,r}));
     }catch{incomplete=true;}
   }
+  const assets=await readAssets(c,[...funded,...created],signal);
+  for(const {account,program,r} of funded)try{
+    rows.push(await position(r.account,r.pubkey,presale(account,program,r.sale,time,assets),owner));
+  }catch{incomplete=true;}
   for(const x of created)try{
-    const r=presale(x.account,x.program,x.pubkey,time);
+    const r=presale(x.account,x.program,x.pubkey,time,assets);
     check(r.owner.equals(owner));
     rows.push(r);
   }catch{incomplete=true;}
@@ -126,11 +211,21 @@ export async function payment(c,owner,r,current) {
   check(current()&&r.receipt&&["claim","refund","cancelled"].includes(r.phase)&&await c.getGenesisHash()===mainnet);
   const {sale,receipt,program,mint,vault}=r;
   const [pd]=PublicKey.findProgramAddressSync([program.toBytes()],loader);
-  const [p,d,s,a,ma,va,time]=await c.getMultipleAccountsInfo([program,pd,sale,receipt,mint,vault,clock],"finalized");
+  const keys=[program,pd,sale,receipt,mint,vault,clock];
+  if(releases.get(String(program))?.quoteMint){
+    check(r.quoteVault&&r.quoteMint&&r.quoteProgram);
+    keys.push(r.quoteVault,r.quoteMint,ownToken(owner,r.quoteMint,r.quoteProgram));
+  }
+  const accounts=await c.getMultipleAccountsInfo(keys,"finalized");
+  const [p,d,s,a,ma,va,time]=accounts;
   await checkRelease(program,pd,p,d);
-  const fresh=await position(a,receipt,presale(s,program,sale,now(time)),owner);
+  const assets=new Map(keys.map((k,i)=>[String(k),accounts[i]]));
+  const fresh=await position(a,receipt,presale(s,program,sale,now(time),assets),owner);
   check(current()&&fresh.mint.equals(mint)&&fresh.vault.equals(vault)&&fresh.phase===r.phase&&fresh.usdc===r.usdc&&fresh.amount===r.amount&&
+    fresh.quoteDecimals===r.quoteDecimals&&String(fresh.quoteProgram)===String(r.quoteProgram)&&
+    String(fresh.quoteMint)===String(r.quoteMint)&&String(fresh.quoteVault)===String(r.quoteVault)&&
     fresh.tokens===r.tokens&&fresh.back===r.back&&fresh.decimals===r.decimals);
+  if(fresh.quoteFrozen&&!fresh.tokenOnlyClaim)throw Error("The raise token issuer has frozen this vault. A payment requires the issuer to thaw it.");
   // Custom mints may require hook accounts and deduct a transfer tax.
   // Their full launch page checks both before asking the wallet to sign.
   if(fresh.customToken && fresh.phase==="claim") throw Error("Review token controls and claim from the Fair Launch page.");
@@ -144,14 +239,17 @@ export async function payment(c,owner,r,current) {
     create=to===null;
     if(!create)check(to.owner.equals(token)&&!to.executable&&to.data.length>=165&&pk(to.data,0).equals(mint)&&pk(to.data,32).equals(owner));
   }
-  if(fresh.usdc){
-    const [source,to]=await c.getMultipleAccountsInfo([fresh.quoteVault,ownToken(owner,USDC,spl)],"finalized");
-    const valid=(a,wallet)=>a&&!a.executable&&a.owner.equals(spl)&&a.data.length===165&&
-      a.data[108]===1&&pk(a.data,0).equals(USDC)&&pk(a.data,32).equals(wallet);
+  if(fresh.quoteMint){
+    const [source,to]=releases.get(String(program)).quoteMint?[accounts[7],accounts[9]]:
+      await c.getMultipleAccountsInfo([fresh.quoteVault,ownToken(owner,USDC,spl)],"finalized");
+    const valid=(a,wallet)=>a&&!a.executable&&a.owner.equals(fresh.quoteProgram)&&quoteAccountLayout(a.data,a.owner)&&
+      (a.data[108]===1||fresh.tokenOnlyClaim&&a.data[108]===2)&&a.data.readUInt32LE(109)===0&&
+      pk(a.data,0).equals(fresh.quoteMint)&&pk(a.data,32).equals(wallet);
     check(valid(source,fresh.authority)&&word(source.data,64)>=fresh.back&&(to===null||valid(to,owner)));
   }
   const {blockhash}=await c.getLatestBlockhash("confirmed");
-  const tx=new VersionedTransaction(receiptMessage({owner,sale,receipt,program,kind,token,mint,vault,create,usdc:fresh.usdc},blockhash));
+  const tx=new VersionedTransaction(receiptMessage({owner,sale,receipt,program,kind,token,mint,vault,create,
+    quoteMint:fresh.quoteMint,quoteVault:fresh.quoteVault,quoteProgram:fresh.quoteProgram},blockhash));
   const {value}=await c.simulateTransaction(tx,{commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:true});
   check(current()&&value?.err===null);
   const ensureCurrent=()=>check(current());

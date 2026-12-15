@@ -75,6 +75,20 @@ test("Discover preserves the opening pool projection and wallet rules",()=>{
   assert.deepEqual(s.opening_pool_fdv,split.opening_pool_fdv);
 });
 
+test("SPL-funded Fair Launches are indexed and searchable by mint even without a market price",()=>{
+  const quote=key(74);
+  const custom={...sale,currency:"SPL",quote_mint:quote,quote_decimals:12,raised:"0.000000000001",quote_symbol:"SOL"};
+  const sales=readDiscoverFeed("sales",{cluster,unreadable:0,presales:[custom,
+    {...custom,presale:key(66),quote_mint:"fake"},{...custom,presale:key(67),quote_decimals:-1}]});
+  assert(sales.partial);
+  assert.equal(sales.rows.length,1);
+  const [row]=searchDiscover(discoverIndex({sales},now),quote).sales;
+  assert.equal(row.id,sale.presale);
+  assert.equal(row.quote_mint,quote);
+  assert.equal(row.quote_decimals,12);
+  assert.equal(row.quoteLabel,quote.slice(0,4)+"…"+quote.slice(-4));
+});
+
 test("only counted statements, accepted proof receipts and separate build warnings",()=>{
   const p=index.byProgram.get(amm);
   assert.equal(p.scope,"6 model");

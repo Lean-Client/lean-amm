@@ -191,6 +191,67 @@ try {
   delete daily[SOL];
   assert.equal((await request({feed:"prices"})).status,503);
   assert.equal(dailyReads,2);
+
+  // A raise is a single public mint, never a list or a wallet lookup. Only
+  // the exact mint's price and decimals may be returned, even when the
+  // upstream service returns extra symbols or unrelated prices.
+  const mint=keys[4], raise={feed:"raise",mint}, reads=[];
+  const quote={blockId:50000,usdPrice:0.00125,decimals:8,symbol:"USDC"};
+  let response={[SOL]:rowPrice,[mint]:quote,[keys[3]]:rowPrice};
+  globalThis.fetch=async (url,init)=>{
+    reads.push(url);
+    assert.equal(init.method,"GET");
+    assert.equal(init.redirect,"error");
+    return response===null?new Response("",{status:503}):Response.json(response);
+  };
+  for(const invalid of [undefined,null,"","1".repeat(33),"Z".repeat(32),"z".repeat(44),
+    mint+"?x",mint+","+SOL,"../"+mint,[mint],{mint},123])
+    assert.equal((await request({...raise,mint:invalid})).status,400);
+  for(const invalid of [{feed:"raise"},{...raise,wallet:keys[2]},{...raise,ids:mint},{...raise,amount:"1"}])
+    assert.equal((await request(invalid)).status,400);
+  assert.equal((await request(raise,"POST")).status,405);
+  assert.equal(reads.length,0);
+  const [quoteA,quoteB]=await Promise.all([request(raise),request(raise)]);
+  assert.equal(quoteA.status,200);
+  assert.deepEqual(quoteA.body,{observed:now,quotes:{[mint]:{usd:0.00125,decimals:8}}});
+  assert.deepEqual(quoteA.body,quoteB.body);
+  assert.equal(quoteA.headers["Access-Control-Allow-Origin"],"*");
+  assert.equal(quoteA.headers["Access-Control-Allow-Credentials"],undefined);
+  const prefix="https://api.jup.ag/price/v3?ids=";
+  assert.deepEqual(reads,[prefix+SOL+","+mint]);
+  const missing=await request({...raise,mint:keys[5]});
+  assert.deepEqual(missing.body,{observed:now,quotes:{}});
+  assert.equal(reads[1],prefix+SOL+","+keys[5]);
+  assert.deepEqual((await request(raise)).body,quoteA.body);
+  assert.equal(reads.length,2);
+  for(const patch of [{blockId:47749},{blockId:50151},{blockId:"50000"},{blockId:0},
+    {usdPrice:undefined},{usdPrice:0},{usdPrice:-1},{usdPrice:"2.5"},{usdPrice:null},
+    {decimals:undefined},{decimals:-1},{decimals:256},{decimals:2.5},{decimals:"8"}]){
+    now+=61000;
+    response={[SOL]:rowPrice,[mint]:{...quote,...patch}};
+    assert.deepEqual((await request(raise)).body,{observed:now,quotes:{}});
+  }
+  for(const ref of [undefined,{}, {blockId:0},{blockId:"50000"}]){
+    now+=61000;
+    response={[SOL]:ref,[mint]:quote};
+    assert.deepEqual((await request(raise)).body,{observed:now,quotes:{}});
+  }
+  for(const [blockId,decimals] of [[47750,0],[50150,255]]){
+    now+=61000;
+    response={[SOL]:rowPrice,[mint]:{...quote,blockId,decimals}};
+    assert.deepEqual((await request(raise)).body,{observed:now,quotes:{[mint]:{usd:quote.usdPrice,decimals}}});
+  }
+  now+=61000;
+  response=null;
+  assert.equal((await request(raise)).status,503);
+  const attempts=reads.length;
+  assert.equal((await request(raise)).status,503);
+  assert.equal(reads.length,attempts);
+  now+=21000;
+  response={[SOL]:rowPrice,[mint]:quote};
+  assert.equal((await request(raise)).status,200);
+  assert.equal(reads.length,attempts+1);
+
   const candleQuery={feed:"candles",interval:"300",side:"quote",pool:keys[2]};
   const paths=[];
   globalThis.fetch=async (url,init)=>{

@@ -1,7 +1,7 @@
 // Public mainnet discovery. No wallet reads or signatures. Cross-links are
 // keyed only by addresses. A symbol, a name and a program ID are different.
 import * as tokens from "./tokens.js";
-import { openingValue, warmLaunchPrices, launchTerms } from "./launchValuation.js";
+import { openingValue, warmLaunchPrices, warmRaisePrices, launchTerms, launchQuote, quoteAmount } from "./launchValuation.js";
 import { icon, guardIcons } from "./picker.js";
 import { V2_PROGRAM } from "./v2deployment.js";
 
@@ -58,9 +58,10 @@ function program(p) {
 
 function sale(s) {
   const start=Date.parse(s.opens)/1000, end=Date.parse(s.closes)/1000;
+  const quote=launchQuote(s);
   demand([s.presale,s.mint,s.launcher].every(address) && ["notice","open","filled"].includes(s.phase) && (s.phase!=="filled"||s.full===true) &&
-    ["SOL","USDC"].includes(s.currency) && Number.isFinite(start) && start<end &&
-    [s.raised,s.maximum].every(n=>typeof n==="string" && /^\d{1,22}(?:\.\d{1,10})?$/.test(n)) &&
+    quote && Number.isFinite(start) && start<end &&
+    [s.raised,s.maximum].every(n=>typeof n==="string" && /^\d{1,22}(?:\.\d{1,255})?$/.test(n)) &&
     +s.maximum>0 && typeof s.full==="boolean");
   const stats=s.creatorStats, keys=["total","launched","refunding","cancelled"];
   const valid=stats && keys.every(k=>count(stats[k])) && stats.total>0 &&
@@ -68,6 +69,7 @@ function sale(s) {
   return {id:s.presale,mint:s.mint,creator:s.launcher,program:address(s.program)?s.program:null,
     name:clean(s.name,72)||clean(s.symbol,16)||short(s.mint),symbol:clean(s.symbol,16),
     start,end,upcoming:s.phase==="notice",filled:s.phase==="filled",full:s.full,raised:+s.raised,maximum:+s.maximum,currency:s.currency,
+    quote_mint:quote.mint,quote_decimals:quote.dec,quote_token_program:s.quote_token_program,quoteLabel:quote.label,
     starting_fdv:s.starting_fdv,opening_pool_fdv:s.opening_pool_fdv,token_supply:s.token_supply,
     virtual_curve:s.virtual_curve===true,custom_token:s.custom_token===true,custom_split:s.custom_split===true,
     features:launchTerms(s),stats:valid?stats:null};
@@ -183,7 +185,7 @@ export function searchDiscover(index,query) {
     tokens.info(k).symbol?.toLowerCase()===parts[0].toLowerCase())) : [];
   return {
     markets:exact.length ? exact : index.markets.filter(p=>matches(...related(p),...token(p.base),...token(p.quote),p.venue,p.creator)),
-    sales:index.sales.filter(s=>matches(names.sales,...related(s),s.symbol,s.mint,s.creator,s.currency,s.upcoming?"upcoming":"live")),
+    sales:index.sales.filter(s=>matches(names.sales,...related(s),s.symbol,s.mint,s.creator,s.currency,s.quote_mint,s.quoteLabel,s.upcoming?"upcoming":"live")),
     programs:index.programs.filter(p=>matches(...related(p),p.description,p.scope,p.frozen,p.build)),
     proofs:index.proofs.filter(p=>matches(...related(p),p.prover,p.free?"free proof":"bounty proof",p.paid?"paid":"accepted")),
     bounties:index.bounties.filter(b=>matches(...related(b),b.currency,b.sponsor,b.open?"open":b.state)),
@@ -255,7 +257,7 @@ function saleRow(s,index) {
     <div class="dc-line"><a href="/presales/${s.id}" title="Mint ${s.mint}">${esc(s.name)} ${arrow}</a>
       ${tag(state,state==="Live"?"dc-positive":"")}</div>
     <div class="dc-line dc-details"><span>${s.upcoming?"Opens":s.filled?"Launch from":"Closes"} ${when}</span>
-      <span>${numberFmt.format(s.raised)} / ${numberFmt.format(s.maximum)} ${s.currency}</span></div>
+      <span title="Raise mint ${esc(s.quote_mint)}">${quoteAmount(s.raised)} / ${quoteAmount(s.maximum)} ${esc(s.quoteLabel)}</span></div>
     <progress aria-label="Fair Launch funding toward hard cap" value="${percent}" max="100"></progress>
     <div class="dc-line dc-details dc-opening" title="${esc(opening?.title||"Opening valuation unavailable")}"><span>${s.custom_split?"Est. opening pool FDV":"Starting cap · full supply"}</span><b>${esc(opening?.text||"—")}</b></div>
     ${opening?.price ? `<div class="dc-details"><span>Pool opens at ≈ ${esc(opening.price)}</span></div>` : ""}
@@ -399,6 +401,7 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
       button.querySelector("span").textContent=id==="all"||!querying?"":String(filtered[id].length);
     }
     const sections=overview?order:[opts.category];
+    if(sections.includes("sales"))void warmRaisePrices(filtered.sales.slice(0,overview?limits.sales:opts.limit),paint);
     const total=sections.reduce((n,k)=>n+filtered[k].length,0);
     const missing=["markets",...Object.keys(feeds)].filter(k=>results[k]===null || results[k]?.partial);
     let status=querying?(busy.size?"Searching available records…":total?text(total,"result"):"No matching results."):"";
