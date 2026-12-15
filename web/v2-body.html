@@ -112,9 +112,10 @@
 
 <section id="v2-routing">
   <h2>Integrate a swap router</h2>
-  <p>To add Lean AMM v2 as a liquidity source, start with the <a href="https://leanclient.app/docs#amm-routing">routing integration guide</a>. It covers pool discovery, account validation, integer fees, the native swap instruction and Jupiter’s Rust interface.</p>
+  <p>To add Lean AMM v2 as a liquidity source, start with the <a href="https://leanclient.app/docs#amm-routing">routing integration guide</a>. It covers pool discovery, account validation, integer fees and the native swap instruction.</p>
   <p>Use the pool address as the market ID. Refresh both mints, both vaults, the pool and Clock together. Price each direction separately. Compare the amount credited to the destination after fees.</p>
   <p><a href="https://leanclient.app/docs#route-fixture">Run the offline example</a> against a mainnet snapshot. The reference leg supports exact input and classic SPL Token accounts, including wrapped SOL. It builds one unsigned instruction.</p>
+  <p>For Jupiter, see the <a href="https://leanclient.app/docs#jupiter-amm">Rust adapter and parity tests</a>.</p>
 </section>
 
 <section id="v2-agents">
