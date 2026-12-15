@@ -35,17 +35,29 @@ const splitPrograms = [
   ["EzainJbdmVDDM7Kryf9NY9BBBP3By43Xs3XQM4tBxdsh", 4, "bafdd7c826ed4e4a8aa73ce58c2d8417d4b9c6c56c5fcc17d020dcc6ee00c9c7", 76752],
   ["BWLiF79J2z9xPyeeqwW9nuC6pytSEJ6goCcT8idsVw9B", 5, "0ec9812486d73573197095799195bbd874b574c5d07047c4c7e771d3bb2f17b4", 86528],
 ];
-export function splitPin(program,venue,hash,size) {
+// Separate deployments permit immediate contributions or a future start.
+// Scheduled settlement still applies if a first-come sale fills early.
+const instantPrograms = [
+  // [program, venue, executable SHA-256, byte length]
+  ["GxWQ4FTw6kgvrz159aeK3MEf7wHmUPyn3WEp2ffZTG6C", 2, "38daa7bbbdf05eb03a0e77e26af07223b46fd7863b7141fb0eee5b2df696525e", 71704],
+  ["5QF8ShqABQuYEyA1WESXtKYKVmvAVTD1cBgQtJAUbyDq", 3, "7932bffd0748c69e1a39a0348690b999986f8455687b3d9998437777e7720792", 69032],
+  ["FpnV6qn7CRAUhQc4Fg5mQD3yUMQtfFF12tQz1FUuynuy", 4, "5008caa5e73f05018e5a2cb1e5b13c0fd2cefebcb3bf5c0e1f7fde661f97f843", 77616],
+  ["ArnRnxywPpBsQSKDJK2qZ7R9N4ejL7A3aASnNGfPwnAQ", 5, "3098ca71c5d702f66bacfc8527719fa830aaedb9b47464d22b61625c8391fee4", 87424],
+];
+export function splitPin(program,venue,hash,size,instant=false) {
   if(![2,3,4,5].includes(venue)||typeof program!=="string"||new PublicKey(program).toBase58()!==program||
     program===String(SystemProgram.programId)||typeof hash!=="string"||!/^[a-f0-9]{64}$/.test(hash)||
-    !Number.isSafeInteger(size)||size<=0)throw Error("Invalid Fair Launch split release.");
-  return [program,{venue,capped:null,hash,size,scheduled:true,creator:venue===4,customSplit:true}];
+    !Number.isSafeInteger(size)||size<=0||typeof instant!=="boolean")throw Error("Invalid Fair Launch split release.");
+  return [program,{venue,capped:null,hash,size,scheduled:true,creator:venue===4,customSplit:true,...(instant?{instant:true}:{})}];
 }
-for(const row of splitPrograms){
-  const [address,pin]=splitPin(...row);
-  if(releases.has(address)||[...releases.values()].some(p=>p.customSplit&&p.venue===pin.venue))
-    throw Error("Duplicate Fair Launch split release.");
-  releases.set(address,pin);
+for(const programs of [splitPrograms,instantPrograms]){
+  const venues=new Set();
+  for(const [program,venue,hash,size] of programs){
+    const [address,pin]=splitPin(program,venue,hash,size,programs===instantPrograms);
+    if(releases.has(address)||venues.has(venue))throw Error("Duplicate Fair Launch split release.");
+    venues.add(venue);
+    releases.set(address,pin);
+  }
 }
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const spl = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");

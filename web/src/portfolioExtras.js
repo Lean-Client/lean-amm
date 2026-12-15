@@ -98,6 +98,7 @@ async function saleList(ctx) {
     labels.push(tokensLabel);tokensLabel();
     const quote=value=>amount(value,r.usdc?6:9)+(r.usdc?" USDC":" SOL");
     const memo=(r.receipt?quote(r.amount)+" contributed":quote(r.raised)+" raised") +
+      (r.opensImmediately?" · Opened at announcement":"")+
       (r.customSplit?" · Custom token split":"")+
       (r.capBps?" · "+r.capBps/100+"% wallet limit · "+quote(r.limit)+" now":"")+
       (r.customToken?" · Custom token controls":"");

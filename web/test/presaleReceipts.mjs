@@ -22,7 +22,8 @@ async function fixture(address,state=2) {
   const launch=Buffer.alloc(744),rc=Buffer.alloc(80);
   launch.write("LLAUNCH1");launch.set([bump,0,pin.venue,state,6,9],8);
   launch.set(mint.toBytes(),16);launch.set(vault.toBytes(),48);launch.set(owner.toBytes(),112);
-  for (const [i,w] of [[184,now-100n],[192,now-20n],[200,now+300n],[208,10n],[216,40n],
+  const start=now-(pin.instant?86420n:100n);
+  for (const [i,w] of [[176,pin.instant?start:0n],[184,start],[192,now-20n],[200,now+300n],[208,10n],[216,40n],
     [224,800n],[256,state===2?50n:8n],[272,state===2?40n:0n]]) launch.writeBigUInt64LE(w,i);
   rc.write("LLRCPT01");rc.set(sale.toBytes(),8);rc.set(owner.toBytes(),40);rc.writeBigUInt64LE(5n,72);
   let id=receipt;
@@ -36,7 +37,11 @@ async function fixture(address,state=2) {
 
 test("only fixed mainnet programs and wallet account filters",()=>{
   const earlier=[...releases.values()].filter(r=>!r.customSplit);
-  const splits=[...releases.values()].filter(r=>r.customSplit);
+  const splits=[...releases.values()].filter(r=>r.customSplit&&!r.instant);
+  const instant=[...releases.values()].filter(r=>r.instant);
+  assert.equal(releases.size,25);
+  assert.deepEqual(instant.map(r=>r.venue).sort(),[2,3,4,5]);
+  assert(instant.every(r=>r.customSplit && r.scheduled && r.capped===null && r.creator===(r.venue===4)));
   assert.deepEqual(splits.map(r=>r.venue).sort(),[2,3,4,5]);
   assert(splits.every(r=>r.scheduled && r.capped===null && r.creator===(r.venue===4)));
   assert.equal(earlier.length,17);
@@ -159,9 +164,53 @@ async function simulateReceipt(address,pin,state,usdc,image){
 }
 test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
   for(const [address,pin] of releases)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
-    const filename=pin.customSplit ? "lean_launch_split_"+["","","cpmm","damm","creator","dlmm"][pin.venue]+".so" :
+    const filename=pin.customSplit ? (pin.instant?"lean_launch_instant_":"lean_launch_split_")+["","","cpmm","damm","creator","dlmm"][pin.venue]+".so" :
       pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
     await simulateReceipt(address,pin,state,usdc,readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename));
+  }
+});
+
+test("instant programs measure the 1 to 30 day window from the actual opening",async()=>{
+  const day=86400n, image=Buffer.alloc(96,34), hash=createHash("sha256").update(image).digest("hex");
+  for(const venue of [2,3,4,5]){
+    const [address,pin]=splitPin(String(key(30+venue)),venue,hash,image.length,true);
+    assert(!releases.has(address));
+    releases.set(address,pin);
+    try{
+      for(const usdc of [false,true])for(const state of [1,2])await simulateReceipt(address,pin,state,usdc,image);
+      const {la,program}=await fixture(address,1);
+      const read=t=>presale(la,program,sale,t);
+      function window(delay,duration){
+        la.data.writeBigUInt64LE(now,176);
+        la.data.writeBigUInt64LE(now+delay,184);
+        la.data.writeBigUInt64LE(now+delay+duration,192);
+        la.data.writeBigUInt64LE(now+delay+duration+2n*day,200);
+      }
+      for(const [delay,duration] of [[-1n,day],[30n*day+1n,day],[0n,day-1n],[1n,30n*day+1n]]){
+        window(delay,duration);
+        assert.throws(()=>read(now));
+      }
+      for(const [delay,duration] of [[0n,day],[1n,day],[day-1n,3n*day],[30n*day,30n*day]]){
+        window(delay,duration);
+        assert.equal(read(now).opensImmediately,delay===0n);
+        assert.equal(read(now).phase,delay?"upcoming":"open");
+        assert.equal(read(now+delay).phase,"open");
+        assert.equal(read(now+delay+duration-1n).phase,"open");
+        assert.equal(read(now+delay+duration).phase,"refund");
+      }
+      window(0n,day);
+      la.data[600]=1;
+      la.data.writeBigUInt64LE(40n,256);
+      la.data.writeBigUInt64LE(9500n,448);
+      la.data.writeBigUInt64LE(760n,232);
+      assert.equal(read(now).customSplit,false);
+      la.data.writeBigUInt64LE(400n,232);
+      assert.equal(read(now).customSplit,true);
+      assert.equal(read(now).phase,"filled");
+      assert.equal(read(now+day-1n).phase,"filled");
+      assert.equal(read(now+day).phase,"finalize");
+      assert.equal(read(now+3n*day).phase,"refund");
+    }finally{releases.delete(address);}
   }
 });
 

@@ -124,6 +124,22 @@ test("upcoming sales, expired records and creator wallets resolve separately",()
   assert.equal(readDiscoverFeed("sales",{...feeds.sales,presales:[{...sale,creatorStats:{...sale.creatorStats,total:0}}]}).rows[0].stats,null);
 });
 
+test("a launch can accept contributions from its announcement and still wait for the close",()=>{
+  const instant={...sale,phase:"open",opens:when(0),closes:when(86400),opens_immediately:true};
+  const upcoming=readDiscoverFeed("sales",{...feeds.sales,presales:[{...sale,opens_immediately:true}]});
+  assert.deepEqual(upcoming.rows[0].features,[]);
+  for(const full of [false,true]){
+    const data={...feeds.sales,presales:[{...instant,phase:full?"filled":"open",full}]};
+    const sales=readDiscoverFeed("sales",data);
+    const [s]=discoverIndex({sales},now).sales;
+    assert.equal(s.upcoming,false);
+    assert.equal(s.filled,full);
+    assert.equal(s.when,now+86400);
+    assert.deepEqual(s.features,["Opened at announcement"]);
+    assert.equal(discoverIndex({sales},now+86400).sales.length,0);
+  }
+});
+
 test("one local search handles mints, wallets, titles, program relationships and receipt IDs",()=>{
   assert.equal(searchDiscover(index,"TIDE").sales[0].mint,sale.mint);
   assert.deepEqual(searchDiscover(index,"Fair Launches").sales,index.sales);

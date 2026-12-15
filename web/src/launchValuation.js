@@ -59,6 +59,7 @@ export function launchTerms(s) {
   const bps=Number.isInteger(s.wallet_cap_bps)&&s.wallet_cap_bps>0&&s.wallet_cap_bps<=10000?s.wallet_cap_bps:0;
   const rate=Number.isInteger(s.trade_fee_ppb)&&s.trade_fee_ppb>=500000&&s.trade_fee_ppb<=890000000?s.trade_fee_ppb:0;
   const features=[];
+  if(s.opens_immediately===true&&["open","filled"].includes(s.phase))features.push("Opened at announcement");
   if(s.custom_split===true)features.push("Custom token split");
   if(s.custom_token===true)features.push(s.mint_mode==="retain"?"Mint authority retained":"Custom token controls");
   if(s.virtual_curve===true)features.push("Virtual reserves");

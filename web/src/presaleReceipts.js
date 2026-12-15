@@ -38,6 +38,13 @@ export function presale(account,program,sale,time) {
   const start=word(d,184),end=word(d,192),deadline=word(d,200),soft=word(d,208),hard=word(d,216);
   const sold=word(d,224),raised=word(d,256),used=word(d,272);
   check(end>start&&deadline>=end&&hard>=soft&&soft>0n&&sold>0n);
+  const announced=word(d,176);
+  if(release.instant){
+    // Only the new family measures the window from a potentially immediate
+    // start. The minimum duration applies to the sale, never to the notice.
+    const day=86400n, notice=start-announced, duration=end-start;
+    check(notice>=0n&&notice<=30n*day&&duration>=day&&duration<=30n*day);
+  }
   const capBps=release.creator||release.venue===5 ? d.readUInt16LE(14) : 0;
   if(release.customSplit){
     check(capBps===d.readUInt16LE(14));
@@ -50,8 +57,10 @@ export function presale(account,program,sale,time) {
   if(d[11]===2)check(raised>=soft&&used===(raised>hard?hard:raised));
   const phase=d[11]===2?"claim":d[11]===3?"cancelled":time<start?"upcoming":
     time<end&&!(d[600]&&raised>=hard)?"open":time<end&&release.scheduled?"filled":(time>=end&&raised<soft)||time>=deadline?"refund":"finalize";
+  const customSplit=!!release.customSplit && (!release.instant || word(d,232)!==sold*word(d,448)/10000n);
   return {sale,program,authority,owner:pk(d,112),mint:pk(d,16),vault:pk(d,48),decimals:d[12],
-    phase,limit,capBps,customToken,customSplit:!!release.customSplit,sold,raised,used,usdc,quoteVault};
+    phase,limit,capBps,customToken,customSplit,opensImmediately:!!release.instant&&start===announced,
+    sold,raised,used,usdc,quoteVault};
 }
 export async function position(account,receipt,row,owner) {
   const {amount,sale}=contribution(account,row.program,owner);
