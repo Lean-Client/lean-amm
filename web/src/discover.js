@@ -69,7 +69,8 @@ function sale(s) {
     name:clean(s.name,72)||clean(s.symbol,16)||short(s.mint),symbol:clean(s.symbol,16),
     start,end,upcoming:s.phase==="notice",filled:s.phase==="filled",full:s.full,raised:+s.raised,maximum:+s.maximum,currency:s.currency,
     starting_fdv:s.starting_fdv,opening_pool_fdv:s.opening_pool_fdv,token_supply:s.token_supply,
-    virtual_curve:s.virtual_curve===true,custom_token:s.custom_token===true,features:launchTerms(s),stats:valid?stats:null};
+    virtual_curve:s.virtual_curve===true,custom_token:s.custom_token===true,custom_split:s.custom_split===true,
+    features:launchTerms(s),stats:valid?stats:null};
 }
 
 function bounty(b) {
@@ -256,7 +257,7 @@ function saleRow(s,index) {
     <div class="dc-line dc-details"><span>${s.upcoming?"Opens":s.filled?"Launch from":"Closes"} ${when}</span>
       <span>${numberFmt.format(s.raised)} / ${numberFmt.format(s.maximum)} ${s.currency}</span></div>
     <progress aria-label="Fair Launch funding toward hard cap" value="${percent}" max="100"></progress>
-    <div class="dc-line dc-details dc-opening" title="${esc(opening?.title||"Opening valuation unavailable")}"><span>Starting cap · full supply</span><b>${esc(opening?.text||"—")}</b></div>
+    <div class="dc-line dc-details dc-opening" title="${esc(opening?.title||"Opening valuation unavailable")}"><span>${s.custom_split?"Est. opening pool FDV":"Starting cap · full supply"}</span><b>${esc(opening?.text||"—")}</b></div>
     ${opening?.price ? `<div class="dc-details"><span>Pool opens at ≈ ${esc(opening.price)}</span></div>` : ""}
     ${s.features.length ? `<div class="dc-details"><span>${esc(s.features.join(" · "))}</span></div>` : ""}
     <div class="dc-sale-bottom"><a class="dc-related" href="${historyLink(s.creator)}" title="${s.creator}">Creator ${short(s.creator)} ↗</a>
@@ -313,7 +314,7 @@ const titles={markets:"Trending markets",sales:names.sales,programs:"Program che
   proofs:"Recent proofs",bounties:"Bounties",creators:"Creator history"};
 const tips={
   markets:"Ranked by reported 24h USD volume. ≥ marks partial volume. Program proofs apply to specific statements. They do not certify a token or pool.",
-  sales:"Starting cap = opening pool price × full supply. Dollar estimates use recent quotes.",
+  sales:"Opening FDV uses the estimated pool price and full supply. Contributors can pay a different sale price.",
   programs:"Account reads reflect the last Directory scan. Proof counts are distinct statements by level.",
   proofs:"Accepted submissions can cover the same statement. Open a receipt to inspect its assumptions.",
   bounties:"Vault rewards are shown before fees. Check the vault for current submission terms.",

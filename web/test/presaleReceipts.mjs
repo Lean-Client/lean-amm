@@ -1,9 +1,10 @@
 import {signSwap,LIGHTHOUSE} from "../src/swapWallet.js";
 import assert from "node:assert/strict";
 import test from "node:test";
+import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {ComputeBudgetProgram,Keypair,TransactionMessage,TransactionInstruction,PublicKey,VersionedTransaction} from "@solana/web3.js";
-import {USDC,releases,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
+import {USDC,releases,splitPin,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
 import {isReceiptTransaction,payment,presale,position,readPresales} from "../src/presaleReceipts.js";
 import {proofTotals} from "../src/portfolioExtras.js";
 import {TOKEN,TOKEN_2022} from "../src/amm.js";
@@ -34,9 +35,13 @@ async function fixture(address,state=2) {
 }
 
 test("only fixed mainnet programs and wallet account filters",()=>{
-  assert.equal(releases.size,17);
-  assert.equal([...releases.values()].filter(r=>r.venue===4&&r.scheduled).length,4);
-  assert.equal([...releases.values()].filter(r=>r.creator).length,2);
+  const earlier=[...releases.values()].filter(r=>!r.customSplit);
+  const splits=[...releases.values()].filter(r=>r.customSplit);
+  assert.deepEqual(splits.map(r=>r.venue).sort(),[2,3,4,5]);
+  assert(splits.every(r=>r.scheduled && r.capped===null && r.creator===(r.venue===4)));
+  assert.equal(earlier.length,17);
+  assert.equal(earlier.filter(r=>r.venue===4&&r.scheduled).length,4);
+  assert.equal(earlier.filter(r=>r.creator).length,2);
   for(const address of releases.keys()){
     const params=[address,{encoding:"base64",commitment:"finalized",filters:[{dataSize:80},{memcmp:{offset:40,bytes:String(owner),encoding:"base58"}}]}];
     assert(receiptScan(params));assert(!receiptScan([String(key(2)),params[1]]));
@@ -111,11 +116,8 @@ test("a wallet read preserves partial results without mixing sales and receipts"
   assert(incomplete);assert.equal(rows.length,1);assert.equal(rows[0].tokens,80n);
   await assert.rejects(readPresales({...c,getGenesisHash:()=>"wrong"},owner,new AbortController().signal));
 });
-test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
-  for(const [address,pin] of releases)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
+async function simulateReceipt(address,pin,state,usdc,image){
     const {program,la,rc,id,auth}=await fixture(address,state);
-    const filename=pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
-    const image=readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename);
     const loader=new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
     const p=account(loader,Buffer.alloc(36),true),d=account(loader,Buffer.alloc(45+2*pin.size));
     p.data.writeUInt32LE(2);p.data.set(PublicKey.findProgramAddressSync([program.toBytes()],loader)[0].toBytes(),4);
@@ -154,6 +156,57 @@ test("only a frozen, byte-identical release can simulate a receipt, with no sign
       buf[offset]^=1;await assert.rejects(prepare());buf[offset]^=1;
     }
     assert.equal(simulations,1);
+}
+test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
+  for(const [address,pin] of releases)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
+    const filename=pin.customSplit ? "lean_launch_split_"+["","","cpmm","damm","creator","dlmm"][pin.venue]+".so" :
+      pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
+    await simulateReceipt(address,pin,state,usdc,readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename));
+  }
+});
+
+test("split releases support both wallet modes and bind payouts to the contributor allocation",async()=>{
+  const seed=String.fromCharCode(...sale.toBytes().map(x=>48+(x&63)));
+  const image=Buffer.alloc(80,28), hash=createHash("sha256").update(image).digest("hex");
+  for(const [venue,h,size] of [[1,hash,80],[4,"",80],[3,hash,0]])assert.throws(()=>splitPin(String(key(20)),venue,h,size));
+  for(const venue of [2,3,4,5]){
+    const [address,pin]=splitPin(String(key(20+venue)),venue,hash,image.length);
+    assert(!releases.has(address));
+    releases.set(address,pin);
+    try{
+      for(const usdc of [false,true])for(const state of [1,2])await simulateReceipt(address,pin,state,usdc,image);
+      const {la,rc,program}=await fixture(address);
+      const read=()=>presale(la,program,sale,now);
+      const seeded=await PublicKey.createWithSeed(owner,seed,program);
+      // 60/40 supply split, 50 SOL contributed, 40 accepted. The quote
+      // portion of the pool has no bearing on a receipt's claim.
+      for(const [i,value] of [[208,10n],[216,40n],[224,600n],[232,400n],[256,50n],[272,40n]])
+        la.data.writeBigUInt64LE(value*1_000_000_000n,i);
+      la.data.writeBigUInt64LE(9500n,448);
+      rc.data.writeBigUInt64LE(5_000_000_000n,72);
+      const row=await position(rc,receipt,read(),owner);
+      assert(row.customSplit);
+      assert.equal(row.limit,0n);
+      assert.equal(row.tokens,60_000_000_000n);
+      assert.equal(row.back,1_000_000_000n);
+      la.data.writeUInt32LE(1,356);
+      assert.throws(read);
+      const limit=5_000_000_000n;
+      la.data.writeUInt32LE(Number(limit&0xffffffffn),356);
+      la.data.writeUInt32LE(Number(limit>>32n),372);
+      assert.equal(read().limit,5_000_000_000n);
+      await assert.rejects(position(rc,receipt,read(),owner));
+      assert.equal((await position(rc,seeded,read(),owner)).tokens,row.tokens);
+      la.data.writeUInt32LE(0,372);
+      la.data.writeUInt32LE(1_000_000_000,356);
+      la.data.writeUInt16LE(1000,14);
+      if(venue===4||venue===5){
+        assert.equal(read().limit,5_000_000_000n);
+        assert.equal((await position(rc,seeded,read(),owner)).tokens,row.tokens);
+      }else assert.throws(read);
+      la.data[10]=1;
+      assert.throws(read);
+    }finally{releases.delete(address);}
   }
 });
 test("only indexed net payments count once",()=>{

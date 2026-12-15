@@ -43,7 +43,7 @@ function row(sale) {
   const valuation = element("span");
   valuation.className = "lc-opening";
   const valueText=element("b"), price=element("small");
-  valuation.append(element("small", "Starting cap · full supply"), valueText, price);
+  valuation.append(element("small", sale.custom_split===true ? "Est. opening pool FDV" : "Starting cap · full supply"), valueText, price);
   const arrow = element("span", client ? "→" : "↗");
   arrow.setAttribute("aria-hidden", "true");
   link.append(token, stage, progress, valuation, arrow);

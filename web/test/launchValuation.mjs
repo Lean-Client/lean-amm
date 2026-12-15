@@ -38,6 +38,19 @@ test("Creator pool valuation uses effective reserves, not the sale price",()=>{
   assert.deepEqual(launchTerms({currency:"USDC",wallet_cap:"1.25"}),["1.25 USDC per wallet"]);
 });
 
+test("A custom split requires a distinct opening quote even on an ordinary SPL pool",()=>{
+  const x={...sale,custom_split:true,token_supply:"1000",starting_fdv:{soft:50,hard:250,current:166.66667}};
+  assert.deepEqual(launchTerms(x),["Custom token split"]);
+  assert.equal(openingValue(x,sample,now),null);
+  const opening_pool_fdv={soft:71.25,hard:356.25,current:237.5};
+  const v=openingValue({...x,opening_pool_fdv},sample,now);
+  assert.equal(v.price,"0.2375 SOL per token");
+  assert.match(v.title,/creator chose/);
+  assert.match(v.title,/sale price can differ/);
+  assert.equal(openingValue({...x,currency:"USDC",opening_pool_fdv},null,now).text,"≈ 238 USDC");
+  assert.equal(openingValue({...x,opening_pool_fdv:{...opening_pool_fdv,current:360}},sample,now),null);
+});
+
 test("References require the actual mint, matching decimals and fresh positive dollars",()=>{
   assert.equal(usdRate(mint("lSOL"),9,1.25,sample,now).usd,125);
   assert.equal(usdRate(mint("USDT"),6,null,sample,now).usd,.99);

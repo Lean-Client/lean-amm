@@ -68,6 +68,11 @@ test("Discover preserves the opening pool projection and wallet rules",()=>{
   assert.equal(row.token_supply,custom.token_supply);
   assert.equal(row.features[0],"Custom token controls");
   assert.match(row.features.at(-1),/2% per wallet/);
+  const split={...sale,custom_split:true,opening_pool_fdv:{soft:120,hard:1080,current:null}};
+  const [s]=readDiscoverFeed("sales",{cluster,presales:[split],unreadable:0}).rows;
+  assert.equal(s.custom_split,true);
+  assert.deepEqual(s.features,["Custom token split"]);
+  assert.deepEqual(s.opening_pool_fdv,split.opening_pool_fdv);
 });
 
 test("only counted statements, accepted proof receipts and separate build warnings",()=>{

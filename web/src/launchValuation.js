@@ -59,6 +59,7 @@ export function launchTerms(s) {
   const bps=Number.isInteger(s.wallet_cap_bps)&&s.wallet_cap_bps>0&&s.wallet_cap_bps<=10000?s.wallet_cap_bps:0;
   const rate=Number.isInteger(s.trade_fee_ppb)&&s.trade_fee_ppb>=500000&&s.trade_fee_ppb<=890000000?s.trade_fee_ppb:0;
   const features=[];
+  if(s.custom_split===true)features.push("Custom token split");
   if(s.custom_token===true)features.push(s.mint_mode==="retain"?"Mint authority retained":"Custom token controls");
   if(s.virtual_curve===true)features.push("Virtual reserves");
   if(s.adjustable===true)features.push("Adjustable pool");
@@ -68,11 +69,12 @@ export function launchTerms(s) {
   return features;
 }
 
-// A pool with virtual reserves or a taxed deposit can open at a different
-// price to the sale. Never substitute the sale FDV for a missing pool quote.
+// A custom supply split alone can change the opening price, even for a
+// plain SPL token. Never fill a missing opening quote with the sale FDV.
 export function openingValue(sale,data=snapshot,now=Date.now()) {
   const {currency}=sale;
-  const separate=sale.virtual_curve===true||sale.custom_token===true;
+  const split=sale.custom_split===true;
+  const separate=split||sale.virtual_curve===true||sale.custom_token===true;
   const f=sale.opening_pool_fdv??(separate?null:sale.starting_fdv);
   if (!f || !["SOL","USDC"].includes(currency) || !positive(f.soft) || !positive(f.hard) ||
       f.soft>f.hard || (f.current!=null && (!positive(f.current) || f.current<f.soft || f.current>f.hard))) return null;
@@ -93,6 +95,7 @@ export function openingValue(sale,data=snapshot,now=Date.now()) {
   }
   return {text:"≈ "+range+suffix, price,
     title:"Opening pool price × full supply (FDV). "+basis+" "+
+      (split?"The creator chose how many tokens go to buyers and the pool. ":"")+
       (separate?"Includes virtual reserves and current transfer taxes where applicable. The sale price can differ. ":"")+source};
 }
 

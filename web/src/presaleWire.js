@@ -25,6 +25,28 @@ export const releases = new Map([
   ["CcTZirMgNUhuwqC8Z8MjUB1LiW6v7cgrUNym9mGvLuyP", 4, true, "33ab5cf42363ced85e0eb4e3f955463edf531f8361429c9340b8fc8c1f636319", 73112, true, true],
   ["67zSVtU5rhNDFMgDqFxuUeLHsdKMmLW5hbTZoPVi9jwt", 5, null, "6d3cb26869fc27d7d7daca7e596ea0df5aca7175260b3eb3ec2511aa37f3608e", 101144, true],
 ].map(([address,venue,capped,hash,size,scheduled=false,creator=false])=>[address,{venue,capped,hash,size,scheduled,creator}]));
+
+// One frozen split program per venue handles both capped and uncapped
+// sales. Only add verified mainnet releases here. The index is display-only.
+const splitPrograms = [
+  // [program, venue, executable SHA-256, byte length]
+  ["37AZS8wv4YfvnLSbNXwwsNJqSzPfT9ce5nQD67TgH15Z", 2, "48eafdeba55f4baa10dbba9812592e39928b6f66c802fcd9e5e57d0ded55ad91", 70824],
+  ["9NEgTJH6AD3deyLiWstiSPJ81whV5FArjpXXmkV83fbs", 3, "2e1c6ebdf14be80d924cc9d1a64f765898ba0b77d45dd5bee89496a3b53661ab", 68152],
+  ["EzainJbdmVDDM7Kryf9NY9BBBP3By43Xs3XQM4tBxdsh", 4, "bafdd7c826ed4e4a8aa73ce58c2d8417d4b9c6c56c5fcc17d020dcc6ee00c9c7", 76752],
+  ["BWLiF79J2z9xPyeeqwW9nuC6pytSEJ6goCcT8idsVw9B", 5, "0ec9812486d73573197095799195bbd874b574c5d07047c4c7e771d3bb2f17b4", 86528],
+];
+export function splitPin(program,venue,hash,size) {
+  if(![2,3,4,5].includes(venue)||typeof program!=="string"||new PublicKey(program).toBase58()!==program||
+    program===String(SystemProgram.programId)||typeof hash!=="string"||!/^[a-f0-9]{64}$/.test(hash)||
+    !Number.isSafeInteger(size)||size<=0)throw Error("Invalid Fair Launch split release.");
+  return [program,{venue,capped:null,hash,size,scheduled:true,creator:venue===4,customSplit:true}];
+}
+for(const row of splitPrograms){
+  const [address,pin]=splitPin(...row);
+  if(releases.has(address)||[...releases.values()].some(p=>p.customSplit&&p.venue===pin.venue))
+    throw Error("Duplicate Fair Launch split release.");
+  releases.set(address,pin);
+}
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const spl = new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const extended = new PublicKey("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
