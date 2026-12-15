@@ -249,6 +249,7 @@ export function ammTools(rpc, v2Rpc = rpc, sources = {}) {
       scope: V2_ENABLED ? "list_pools, get_pool, quote_swap and build_swap are v1 only. Use quote_route for v2 paths and Jupiter price comparison. All AMM instruction builders require funded token accounts, including WSOL."
         : "One v1 pool per swap, including launch curves. No v2, multihop routing, staking or native SOL wrapping. The builder excludes token accounts with required memos or CPI guards.",
       ...(V2_ENABLED ? { v2: v2About } : {}),
+      fair_launch: "Use lean-launch for Fair Launch reviews. When extended_quote is true, inspect quote_controls for current and scheduled transfer_fee rates and caps, transfer_hook, and mint, freeze, fee and hook authorities. Deposits count after transfer fees. Claims and refunds can be reduced by fees or blocked by a hook or freeze. Review current terms and wallet credit before signing.",
       limits: "These reads check accounts against a pinned program address. Program upgrades, mint controls and reserves can change after a read.",
       review: "Select mints by address and inspect mint and freeze authorities. Use the same pool and input for quote and build. Keep the approved minimum output. Verify and simulate the instruction before wallet approval.",
       privacy: "Only a public wallet address is needed for build_swap. Never send credentials. This server neither signs nor submits transactions.",

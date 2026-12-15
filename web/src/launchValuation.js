@@ -26,7 +26,8 @@ export function quoteAmount(value){
 
 // Ignore third-party names and symbols. Reject a feed that labels an
 // unfamiliar mint as SOL/USDC or reports an impossible decimal count.
-export function launchQuote({currency,quote_mint:mint,quote_decimals:dec,quote_token_program:program,mint:sold}) {
+export function launchQuote({currency,quote_mint:mint,quote_decimals:dec,quote_token_program:program,mint:sold,extended_quote:extendedQuote}) {
+  if(extendedQuote===true&&(currency!=="SPL"||program!==String(extended)))return null;
   if(program!=null&&program!==String(spl)&&!(currency==="SPL"&&program===String(extended)))return null;
   if(currency==="SOL"||currency==="USDC"){
     if((mint!=null&&mint!==mintByName[currency])||(dec!=null&&dec!==decimals[currency]))return null;
@@ -136,7 +137,22 @@ export function launchTerms(s) {
   const bps=Number.isInteger(s.wallet_cap_bps)&&s.wallet_cap_bps>0&&s.wallet_cap_bps<=10000?s.wallet_cap_bps:0;
   const rate=Number.isInteger(s.trade_fee_ppb)&&s.trade_fee_ppb>=500000&&s.trade_fee_ppb<=890000000?s.trade_fee_ppb:0;
   const features=[];
-  if(s.currency==="SPL"&&s.quote_token_program===String(extended))features.push("Token-2022 raise");
+  if(s.currency==="SPL"&&s.quote_token_program===String(extended)){
+    features.push("Token-2022 raise");
+    if(s.extended_quote===true){
+      const controls=s.quote_controls, fee=controls?.transfer_fee;
+      const valid=x=>Number.isInteger(x)&&x>=0&&x<=10000;
+      const current=fee?.current?.basis_points, next=fee?.next?.basis_points;
+      if(valid(current))features.push(current/100+"% raise transfer fee"+(valid(next)?" · "+next/100+"% scheduled":""));
+      else if(fee)features.push("Review raise transfer fee");
+      if(fee?.update_authority)features.push("Fee can change");
+      if(controls?.transfer_hook)features.push(controls.hook_authority?"Updatable transfer hook":"Transfer hook");
+      else if(controls?.hook_authority)features.push("Hook can be enabled");
+      if(controls?.freeze_authority)features.push("Issuer can freeze");
+      if(controls?.mint_authority)features.push("Issuer can mint");
+      if(!controls)features.push("Review raise token controls");
+    }
+  }
   if(s.opens_immediately===true&&["open","filled"].includes(s.phase))features.push("Opened at announcement");
   if(s.custom_split===true)features.push("Custom token split");
   if(s.custom_token===true)features.push(s.mint_mode==="retain"?"Mint authority retained":"Custom token controls");
@@ -156,7 +172,7 @@ export function openingValue(sale,data,now=Date.now()) {
   if(!asset)return null;
   const {label:currency,mint,dec}=asset;
   const split=sale.custom_split===true;
-  const separate=split||sale.virtual_curve===true||sale.custom_token===true;
+  const separate=split||sale.virtual_curve===true||sale.custom_token===true||sale.extended_quote===true;
   const f=sale.opening_pool_fdv??(separate?null:sale.starting_fdv);
   if (!f || !positive(f.soft) || !positive(f.hard) ||
       f.soft>f.hard || (f.current!=null && (!positive(f.current) || f.current<f.soft || f.current>f.hard))) return null;

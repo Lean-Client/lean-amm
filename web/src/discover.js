@@ -72,6 +72,7 @@ function sale(s) {
     quote_mint:quote.mint,quote_decimals:quote.dec,quote_token_program:s.quote_token_program,quoteLabel:quote.label,
     starting_fdv:s.starting_fdv,opening_pool_fdv:s.opening_pool_fdv,token_supply:s.token_supply,
     virtual_curve:s.virtual_curve===true,custom_token:s.custom_token===true,custom_split:s.custom_split===true,
+    extended_quote:s.extended_quote===true,
     features:launchTerms(s),stats:valid?stats:null};
 }
 
@@ -259,7 +260,7 @@ function saleRow(s,index) {
     <div class="dc-line dc-details"><span>${s.upcoming?"Opens":s.filled?"Launch from":"Closes"} ${when}</span>
       <span title="Raise mint ${esc(s.quote_mint)}">${quoteAmount(s.raised)} / ${quoteAmount(s.maximum)} ${esc(s.quoteLabel)}</span></div>
     <progress aria-label="Fair Launch funding toward hard cap" value="${percent}" max="100"></progress>
-    <div class="dc-line dc-details dc-opening" title="${esc(opening?.title||"Opening valuation unavailable")}"><span>${s.custom_split?"Est. opening pool FDV":"Starting cap · full supply"}</span><b>${esc(opening?.text||"—")}</b></div>
+    <div class="dc-line dc-details dc-opening" title="${esc(opening?.title||"Opening valuation unavailable")}"><span>${s.custom_split||s.extended_quote?"Est. opening pool FDV":"Starting cap · full supply"}</span><b>${esc(opening?.text||"—")}</b></div>
     ${opening?.price ? `<div class="dc-details"><span>Pool opens at ≈ ${esc(opening.price)}</span></div>` : ""}
     ${s.features.length ? `<div class="dc-details"><span>${esc(s.features.join(" · "))}</span></div>` : ""}
     <div class="dc-sale-bottom"><a class="dc-related" href="${historyLink(s.creator)}" title="${s.creator}">Creator ${short(s.creator)} ↗</a>

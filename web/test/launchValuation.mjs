@@ -96,6 +96,14 @@ test("A custom raise gets only its own mint price, denominated in its exact deci
   assert.deepEqual(launchTerms(custom),["0.00000001 DwUB…6QzY per wallet"]);
   assert.deepEqual(launchTerms({...custom,quote_token_program:"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}),
     ["Token-2022 raise","0.00000001 DwUB…6QzY per wallet"]);
+  const extended={...custom,extended_quote:true,quote_token_program:"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+    quote_controls:{transfer_hook:key,hook_authority:key,mint_authority:key,freeze_authority:key,
+      transfer_fee:{current:{basis_points:125},next:{basis_points:200},update_authority:key}}};
+  assert.deepEqual(launchTerms(extended),["Token-2022 raise","1.25% raise transfer fee · 2% scheduled",
+    "Fee can change","Updatable transfer hook","Issuer can freeze","Issuer can mint","0.00000001 DwUB…6QzY per wallet"]);
+  assert.equal(launchQuote({...extended,quote_token_program:undefined}),null);
+  assert.equal(openingValue(extended,feed,now),null);
+  assert.equal(openingValue({...extended,opening_pool_fdv:{soft:100,hard:400}},feed,now).text,"≈ $200–$800");
   assert.equal(launchQuote({...custom,quote_mint:mint("USDT"),quote_decimals:6}).label,"USDT");
   const stable={...custom,quote_mint:mint("USDC"),quote_decimals:6,
     quote_token_program:"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"};

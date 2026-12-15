@@ -104,12 +104,19 @@ async function saleList(ctx) {
     const tokensLabel=()=>{title.textContent=(r.receipt?"":"Created · ")+clean(tokens.label(r.mint))};
     labels.push(tokensLabel);tokensLabel();
     const quote=value=>amount(value,r.quoteDecimals)+" "+quoteLabel(r.quoteMint);
-    const memo=(r.receipt?quote(r.amount)+" contributed":quote(r.raised)+" raised") +
+    const memo=(r.receipt?quote(r.amount)+(r.extendedQuote?" credited":" contributed"):quote(r.raised)+" raised") +
+      (r.extendedQuote?" · Token-2022 raise":"")+
       (r.opensImmediately?" · Opened at announcement":"")+
       (r.customSplit?" · Custom token split":"")+
       (r.capBps?" · "+r.capBps/100+"% wallet limit · "+quote(r.limit)+" now":"")+
       (r.customToken?" · Custom token controls":"");
     const destination=link(sale,ready(r)?"Review ↗":"View ↗");
+    if(ready(r)&&r.extendedQuote){
+      const claim=r.phase==="claim";
+      const gross=claim?amount(r.tokens,r.decimals)+" tokens"+(r.back?" + "+quote(r.back):""):quote(r.back);
+      const frozen=r.quoteFrozen&&!r.tokenOnlyClaim?" · Raise vault frozen":"";
+      return line(title,gross+" before transfer fees"+frozen,link(sale+"?collect=1",claim?"Review claim ↗":"Review refund ↗"));
+    }
     if(r.quoteFrozen&&!r.tokenOnlyClaim)return line(title,memo+" · Raise vault frozen by the token issuer",destination);
     if(!ready(r))return line(title,memo+" · "+stages[r.phase],destination);
     const claim=r.phase==="claim";

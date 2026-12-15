@@ -69,6 +69,14 @@ for(const programs of [splitPrograms,instantPrograms,quotePrograms]){
     releases.set(address,pin);
   }
 }
+// The extension release has its own claim encoding, hook accounts and
+// transfer fee review. The portfolio may discover it but never build it.
+{
+  const [address,pin]=splitPin("3c9LT6hB32ddjXBZTsYM5rRKK2A3s7YCTCz8VtDYYtKU",4,
+    "d0c0f8e2a937703f5e1c68cf9cdc689ad15446193b297606da568227333aa70f",79960,true,true);
+  if(releases.has(address))throw Error("Duplicate Fair Launch extension release.");
+  releases.set(address,{...pin,extendedQuote:true});
+}
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const wsol = new PublicKey("So11111111111111111111111111111111111111112");
 export const native2022 = new PublicKey("9pan9bMn5HatX4EJdBwg9VgCa7Uz5HL8N1m5D3NdXejP");
@@ -97,7 +105,7 @@ export const ownToken=(owner,mint,token)=>PublicKey.findProgramAddressSync([owne
 export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token,create,usdc=false,
   quoteMint=usdc?USDC:null,quoteVault,quoteProgram=spl},recentBlockhash) {
   const release=releases.get(String(program));
-  if(!release||(quoteMint&&!release.scheduled)||!["claim","refund"].includes(kind)||
+  if(!release||release.extendedQuote||(quoteMint&&!release.scheduled)||!["claim","refund"].includes(kind)||
     (release.quoteMint&&!quoteMint)||(usdc&&!quoteMint?.equals(USDC))||
     (quoteMint&&(!release.quoteMint&&!quoteMint.equals(USDC)||quoteMint.equals(wsol)||quoteMint.equals(native2022)||quoteMint.equals(SystemProgram.programId)||
       kind==="claim"&&quoteMint.equals(mint)))||

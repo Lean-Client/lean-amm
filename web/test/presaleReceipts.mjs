@@ -6,7 +6,7 @@ import {readFileSync} from "node:fs";
 import {ComputeBudgetProgram,Keypair,TransactionMessage,TransactionInstruction,PublicKey,VersionedTransaction} from "@solana/web3.js";
 import {USDC,wsol,native2022,releases,splitPin,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
 import {isReceiptTransaction,payment,presale,position,readPresales} from "../src/presaleReceipts.js";
-import {proofTotals} from "../src/portfolioExtras.js";
+import {portfolioExtras,proofTotals} from "../src/portfolioExtras.js";
 import {TOKEN,TOKEN_2022} from "../src/amm.js";
 
 const key=n=>new PublicKey(Buffer.alloc(32,n));
@@ -42,7 +42,8 @@ test("only fixed mainnet programs and wallet account filters",()=>{
   const instant=[...releases.values()].filter(r=>r.instant&&!r.quoteMint);
   const quotes=[...releases.values()].filter(r=>r.quoteMint);
   assert.equal(legacy.length,25);
-  assert.deepEqual(quotes.map(r=>r.venue).sort(),[2,3,4,5]);
+  assert.deepEqual(quotes.filter(r=>!r.extendedQuote).map(r=>r.venue).sort(),[2,3,4,5]);
+  assert.deepEqual(quotes.filter(r=>r.extendedQuote).map(r=>r.venue),[4]);
   assert(quotes.every(r=>r.instant&&r.customSplit&&r.scheduled&&r.capped===null&&r.creator===(r.venue===4)));
   assert.deepEqual(instant.map(r=>r.venue).sort(),[2,3,4,5]);
   assert(instant.every(r=>r.customSplit && r.scheduled && r.capped===null && r.creator===(r.venue===4)));
@@ -346,12 +347,19 @@ async function simulateQuote(address,pin,image,state,quote,dec,quoteProgram=TOKE
   if(extensions.length){
     qm.data=Buffer.concat([qm.data,Buffer.alloc(83),Buffer.from([1])]);
     for(const type of extensions){
-      const payload=Buffer.alloc(type===18?64:80);
+      const payload=Buffer.alloc(type===1?108:type===19?80:64);
+      if(type===1){payload.writeUInt16LE(250,88);payload.writeUInt16LE(100,106);}
+      if(type===14)payload.set(key(75).toBytes(),32);
       if(type===19)payload.set(quote.toBytes(),32);
       qm.data=Buffer.concat([qm.data,Buffer.from([type,0,payload.length,0]),payload]);
     }
   }
   if(qa.data.length===170)qa.data.set([2,7,0,0,0],165);
+  if(pin.extendedQuote&&extensions.length){
+    qa.data=Buffer.concat([qa.data.subarray(0,165),Buffer.from([2,7,0,0,0]),
+      ...(extensions.includes(1)?[Buffer.from([2,0,8,0]),Buffer.alloc(8,1)]:[]),
+      ...(extensions.includes(14)?[Buffer.from([15,0,1,0,0])]:[])]);
+  }
   qa.data.set(quote.toBytes());qa.data.set(auth.toBytes(),32);qa.data[108]=1;qa.data.writeBigUInt64LE(50n,64);
   const source=state===3?key(64):ownToken(auth,quote,quoteProgram);
   const dest=ownToken(owner,quote,quoteProgram);
@@ -386,6 +394,13 @@ async function simulateQuote(address,pin,image,state,quote,dec,quoteProgram=TOKE
   assert.equal(r.tokens,state===2?80n:0n);
   assert.equal(r.back,state===2?1n:5n);
   const prepare=(row=r)=>payment(c,owner,row,()=>true);
+  if(pin.extendedQuote){
+    assert(rows.every(row=>row.extendedQuote===true));
+    await assert.rejects(prepare(),/transfer hooks/);
+    await assert.rejects(prepare({...r,extendedQuote:false}),/transfer hooks/);
+    assert.equal(simulations,0);
+    return {c,scan,qa,qm,la,program,source};
+  }
   const {tx}=await prepare();
   const tail=tx.message.compiledInstructions.at(-1);
   assert.equal(tail.data[0],state===2?6:8);
@@ -474,7 +489,7 @@ test("new quote release reads the recorded vault and simulates claims and refund
     const filename="lean_launch_quote_"+["","","cpmm","damm","creator","dlmm"][venue]+".so";
     const image=process.env.LEAN_LAUNCH_BUILDS?readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename):Buffer.alloc(80,venue);
     const hash=createHash("sha256").update(image).digest("hex");
-    const pinned=[...releases].find(([,pin])=>pin.venue===venue&&pin.quoteMint);
+    const pinned=[...releases].find(([,pin])=>pin.venue===venue&&pin.quoteMint&&!pin.extendedQuote);
     if(process.env.LEAN_LAUNCH_BUILDS){
       assert.equal(pinned[1].size,image.length);
       assert.equal(pinned[1].hash,hash);
@@ -501,4 +516,101 @@ test("new quote release reads the recorded vault and simulates claims and refund
   }
   const program=new PublicKey(legacy.find(([,pin])=>pin.instant)[0]);
   assert.throws(()=>receiptMessage({program,owner,sale,receipt,kind:"refund",quoteMint:key(70)},blockhash));
+});
+
+test("Token-2022 fee and hook raises use a separate pin and shared claim or refund review",async t=>{
+  const address="3c9LT6hB32ddjXBZTsYM5rRKK2A3s7YCTCz8VtDYYtKU";
+  const pin=releases.get(address),quote=key(74);
+  assert(pin.extendedQuote&&pin.quoteMint&&pin.creator&&pin.venue===4);
+  assert.equal(pin.size,79960);
+  assert.equal(pin.hash,"d0c0f8e2a937703f5e1c68cf9cdc689ad15446193b297606da568227333aa70f");
+  const image=process.env.LEAN_LAUNCH_BUILDS?
+    readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/lean_launch_extended_quote_creator.so"):Buffer.alloc(pin.size);
+  if(process.env.LEAN_LAUNCH_BUILDS){
+    assert.equal(pin.size,image.length);
+    assert.equal(pin.hash,createHash("sha256").update(image).digest("hex"));
+  }
+  const prior=[...releases].find(([,r])=>r.venue===4&&r.quoteMint&&!r.extendedQuote)[0];
+  for(const kind of ["claim","refund"]){
+    const args={owner,sale,receipt,mint,vault,token:TOKEN,kind,quoteMint:quote,quoteProgram:TOKEN_2022};
+    const program=new PublicKey(address);
+    assert.throws(()=>receiptMessage({...args,program},blockhash));
+    const m=receiptMessage({...args,program:new PublicKey(prior)},blockhash);
+    m.staticAccountKeys[m.compiledInstructions.at(-1).programIdIndex]=program;
+    assert(!receiptPacket(Buffer.from(new VersionedTransaction(m).serialize()).toString("base64")));
+  }
+  // No remote price or proof calls in this portfolio rendering test.
+  t.mock.method(globalThis,"fetch",async()=>({ok:false}));
+  const element=tag=>({tag,children:[],append(...entries){this.children.push(...entries);},
+    replaceChildren(...entries){this.children=entries;}});
+  const document=globalThis.document;
+  globalThis.document={createElement:element};
+  t.after(()=>{if(document)globalThis.document=document;else delete globalThis.document;});
+  for(const [state,types] of [[1,[1]],[2,[14]],[3,[]],[2,[18,1,14,19]]]){
+    const {c,scan,qa,qm,la,program,source}=await simulateQuote(address,pin,image,state,quote,8,TOKEN_2022,types);
+    const root=element("section");
+    await portfolioExtras({owner,connection:c,presales:root,proofs:element("section"),signal:new AbortController().signal});
+    const [caption,action]=root.children[0].children;
+    assert.equal(action.tag,"a");
+    assert(action.href.endsWith("/"+sale+"?collect=1"));
+    assert.equal(action.textContent,state===2?"Review claim ↗":"Review refund ↗");
+    assert.match(caption.children[1].textContent,/before transfer fees/);
+    if(types.length!==4)continue;
+    const invalid=async()=>{
+      const {rows,incomplete}=await scan();
+      assert(incomplete&&!rows.length);
+    };
+    const accountData=qa.data, mintData=qm.data;
+    for(const [entry,bytes] of [[qa,accountData],[qm,mintData]]){
+      for(const broken of [bytes.subarray(0,-1),Buffer.concat([bytes,Buffer.alloc(1)]),
+          Buffer.concat([bytes,bytes.subarray(166)]),Buffer.from(bytes)]){
+        entry.data=broken;
+        if(broken.length===bytes.length)entry.data[166]=12;
+        await invalid();
+      }
+      entry.data=bytes;
+    }
+    for(const offset of [72,109,129,186]){
+      qa.data[offset]=1;
+      await invalid();
+      qa.data[offset]=0;
+    }
+    for(const offset of [88,106]){
+      qm.data=Buffer.from(mintData);
+      qm.data.writeUInt16LE(10001,238+offset);
+      await invalid();
+    }
+    qm.data=mintData;
+    // A frozen quote vault stays visible. The shared review checks what
+    // can actually move at signing time.
+    qa.data[108]=2;
+    assert((await scan()).rows.every(r=>r.quoteFrozen));
+    qa.data[108]=1;
+    const [canonical,bump]=saleAuthority(sale,program);
+    let alternate;
+    for(let i=bump-1;i>=0;i--){
+      try{alternate=PublicKey.createProgramAddressSync([Buffer.from("auth"),sale.toBytes(),Buffer.from([i])],program);}
+      catch{continue;}
+      la.data[8]=i;
+      break;
+    }
+    assert(alternate&&!alternate.equals(canonical));
+    await invalid();
+    qa.data.set(alternate.toBytes(),32);
+    assert.equal((await scan()).rows.length,2);
+    la.data[8]=bump;
+    const old=await fixture(prior,state);
+    old.la.data[9]=1;old.la.data[13]=8;old.la.data.set(source.toBytes(),80);
+    qa.data.set(old.auth.toBytes(),32);
+    const assets=new Map([[String(source),qa],[String(quote),qm]]);
+    assert.throws(()=>presale(old.la,old.program,sale,now,assets));
+    qa.data=accountData.subarray(0,170);
+    assert.throws(()=>presale(old.la,old.program,sale,now,assets));
+    qa.data=accountData.subarray(0,165);
+    qa.data.set(saleAuthority(sale,program)[0].toBytes(),32);
+    qm.data=mintData.subarray(0,82);
+    qa.owner=qm.owner=TOKEN;
+    assert.throws(()=>presale(la,program,sale,now,assets));
+    await invalid();
+  }
 });

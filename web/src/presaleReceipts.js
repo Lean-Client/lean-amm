@@ -25,9 +25,9 @@ function contribution(account,program,owner){
   check(pk(d,40).equals(owner)&&word(d,72)>0n);
   return {sale:pk(d,8),amount:word(d,72)};
 }
-// Only the creator venue can accept Token-2022 raise assets. The launch
-// permits exact transfers with no executable hooks, taxes or delegates.
-function quoteMintLayout(bytes,program,mint){
+// Only the pinned extension release permits fees and hooks. Other
+// Token-2022 quote mints can carry display metadata only.
+function quoteMintLayout(bytes,program,mint,extendedQuote){
   if(bytes.length===82)return true;
   if(!program.equals(extended)||bytes.length<170||bytes.length===355||bytes[165]!==1||bytes.subarray(82,165).some(Boolean))return false;
   const seen=new Set();
@@ -39,14 +39,33 @@ function quoteMintLayout(bytes,program,mint){
     if(seen.has(type)||pos+size>bytes.length)return false;
     if(type===18){if(size!==64)return false;}
     else if(type===19){if(size<80||!pk(bytes,pos+32).equals(mint))return false;}
+    else if(extendedQuote&&type===1){
+      if(size!==108||bytes.readUInt16LE(pos+88)>10000||bytes.readUInt16LE(pos+106)>10000)return false;
+    }
+    else if(extendedQuote&&type===14){if(size!==64)return false;}
     else return false;
     seen.add(type);
     pos+=size;
   }
   return true;
 }
-const quoteAccountLayout=(d,program)=>d.length===165||
-  (program.equals(extended)&&d.length===170&&d[165]===2&&d.readUInt32LE(166)===7);
+function quoteAccountLayout(d,program,extendedQuote=false){
+  if(extendedQuote&&!program.equals(extended))return false;
+  if(d.length===165)return true;
+  if(!program.equals(extended)||d[165]!==2)return false;
+  if(!extendedQuote)return d.length===170&&d.readUInt32LE(166)===7;
+  const seen=new Set();
+  for(let pos=166;pos<d.length;){
+    if(pos+4>d.length)return false;
+    const type=d.readUInt16LE(pos),size=d.readUInt16LE(pos+2);
+    pos+=4;
+    if(seen.has(type)||pos+size>d.length||
+      !(type===7&&size===0||type===2&&size===8||type===15&&size===1&&d[pos]===0))return false;
+    seen.add(type);
+    pos+=size;
+  }
+  return true;
+}
 
 // Resolve a custom mint from the recorded vault. The public sales feed is
 // display-only and is never a source of addresses for the wallet.
@@ -64,21 +83,27 @@ function quoteAssets(d,release,authority,assets) {
   }
   const source=assets?.get(String(quoteVault)),v=source?.data,quoteProgram=source?.owner;
   check(source&&!source.executable&&(quoteProgram.equals(spl)||release.creator&&quoteProgram.equals(extended))&&
-    quoteAccountLayout(v,quoteProgram)&&
+    quoteAccountLayout(v,quoteProgram,release.extendedQuote)&&
     (v[108]===1||v[108]===2)&&pk(v,32).equals(authority)&&
     [72,109,129].every(offset=>v.readUInt32LE(offset)===0));
   const quoteMint=pk(v,0),mint=assets.get(String(quoteMint)),m=mint?.data;
-  check(!quoteMint.equals(wsol)&&!quoteMint.equals(native2022)&&!quoteMint.equals(pk(d,16))&&
+  check(!quoteMint.equals(PublicKey.default)&&!quoteMint.equals(wsol)&&!quoteMint.equals(native2022)&&!quoteMint.equals(pk(d,16))&&
     mint&&!mint.executable&&mint.owner.equals(quoteProgram)&&
-    quoteMintLayout(m,quoteProgram,quoteMint)&&m[45]===1&&m[44]===quoteDecimals&&m.readUInt32LE(0)<=1&&m.readUInt32LE(46)<=1);
+    quoteMintLayout(m,quoteProgram,quoteMint,release.extendedQuote)&&m[45]===1&&m[44]===quoteDecimals&&m.readUInt32LE(0)<=1&&m.readUInt32LE(46)<=1);
   const usdc=quoteMint.equals(USDC);
   check(!usdc||quoteDecimals===6&&quoteProgram.equals(spl));
-  return {usdc,quoteDecimals,quoteMint,quoteVault,quoteProgram,quoteFrozen:v[108]===2};
+  return {usdc,quoteDecimals,quoteMint,quoteVault,quoteProgram,quoteFrozen:v[108]===2,
+    ...(release.extendedQuote?{extendedQuote:true}:{})};
 }
 export function presale(account,program,sale,time,assets) {
   const release=releases.get(String(program));
   const d=data(account,program,744,0x3148434e55414c4cn);
-  const [authority,bump]=saleAuthority(sale,program);
+  // The extension release verifies the bump chosen at announcement.
+  // Direct-payment releases still require the canonical PDA used by
+  // receiptMessage. The shared launch review handles extension payouts.
+  const [authority,bump]=release?.extendedQuote?
+    [PublicKey.createProgramAddressSync([new TextEncoder().encode("auth"),sale.toBytes(),d.subarray(8,9)],program),d[8]]:
+    saleAuthority(sale,program);
   const stored=BigInt(d.readUInt32LE(356))+(BigInt(d.readUInt32LE(372))<<32n);
   check(release&&release.venue===d[10]&&(release.capped===null||release.capped===!!stored)&&bump===d[8]&&d[9]<=1&&
         [1,2,3].includes(d[11])&&d[12]<=18&&d[600]<=1);
@@ -142,15 +167,20 @@ async function readAssets(c,records,signal) {
       }catch{signal.throwIfAborted();}
     }
   }
-  const vaults=[];
+  const vaults=[],extendedVaults=new Set();
   for(const {account,program} of records){
-    if(!releases.get(String(program))?.quoteMint)continue;
-    try{vaults.push(pk(data(account,program,744,0x3148434e55414c4cn),80));}catch{}
+    const release=releases.get(String(program));
+    if(!release?.quoteMint)continue;
+    try{
+      const vault=pk(data(account,program,744,0x3148434e55414c4cn),80);
+      vaults.push(vault);
+      if(release.extendedQuote)extendedVaults.add(String(vault));
+    }catch{}
   }
   await read(vaults);
   const mints=[];
-  for(const asset of assets.values()){
-    if(asset&&(asset.owner.equals(spl)||asset.owner.equals(extended))&&quoteAccountLayout(asset.data,asset.owner))
+  for(const [key,asset] of assets){
+    if(asset&&(asset.owner.equals(spl)||asset.owner.equals(extended))&&quoteAccountLayout(asset.data,asset.owner,extendedVaults.has(key)))
       mints.push(pk(asset.data,0));
   }
   await read(mints);
@@ -208,6 +238,7 @@ async function checkRelease(program,programData,executable,storage) {
     !d.subarray(45+pin.size).some(Boolean)&&await hash(d.subarray(45,45+pin.size))===pin.hash);
 }
 export async function payment(c,owner,r,current) {
+  if(releases.get(String(r.program))?.extendedQuote)throw Error("Review raise token fees and transfer hooks on the Fair Launch page.");
   check(current()&&r.receipt&&["claim","refund","cancelled"].includes(r.phase)&&await c.getGenesisHash()===mainnet);
   const {sale,receipt,program,mint,vault}=r;
   const [pd]=PublicKey.findProgramAddressSync([program.toBytes()],loader);
