@@ -15,3 +15,10 @@ solana-keypair = "3"
 solana-message = "4"
 solana-signer = "3"
 solana-transaction = "4"
+
+# Offline v2 routing example. These versions already occur in the lockfile.
+[dev-dependencies]
+base64 = "0.22"
+serde_json = "1"
+sha2 = "0.10"
+solana-clock = "~3.2.0"
