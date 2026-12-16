@@ -53,14 +53,16 @@ function describe(m,tables) {
 
 export function compareSwap(original,returned,tables=[]) {
   check((original.version===returned.version || (original.version==="legacy" && returned.version===0)) &&
-    original.recentBlockhash===returned.recentBlockhash &&
-    JSON.stringify(original.addressTableLookups)===JSON.stringify(returned.addressTableLookups));
+    JSON.stringify(original.addressTableLookups)===JSON.stringify(returned.addressTableLookups),
+    "The wallet changed the transaction format or lookup tables. Nothing was sent.");
+  check(original.recentBlockhash===returned.recentBlockhash,
+    "The wallet changed the blockhash. Refresh and review again. Nothing was sent.");
   const was=describe(original,tables), now=describe(returned,tables);
   check(!was.assertions && now.terms===was.terms);
   return {...now,previousFee:was.fee};
 }
 
-export async function signSwap(original,bytes,signers,{tables=[],simulate,reviewFee,current=()=>{}}={}) {
+export async function signSwap(original,bytes,signers,{tables=[],simulate,requireSimulation=false,reviewFee,current=()=>{}}={}) {
   const wire=Buffer.from(bytes);
   check(wire.length<=1232,"Wallet checks made this transaction too large. Nothing was sent.");
   const tx=VersionedTransaction.deserialize(wire),m=tx.message;
@@ -74,7 +76,7 @@ export async function signSwap(original,bytes,signers,{tables=[],simulate,review
   check(await api.verify("Ed25519",pk,tx.signatures[0],message),
     "The signature does not match the connected wallet. Nothing was sent.");
   current();
-  if(!message.equals(reviewed)){
+  if(requireSimulation || !message.equals(reviewed)){
     check(simulate,"The wallet changed the reviewed transaction. Nothing was sent.");
     await simulate(new VersionedTransaction(m),details);
     current();

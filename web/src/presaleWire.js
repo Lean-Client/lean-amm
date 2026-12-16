@@ -133,11 +133,12 @@ export function receiptMessage({program,sale,receipt,owner,kind,mint,vault,token
   all.push(ix(program,fixed,kind==="claim"?(quoteMint?6:5):(quoteMint?8:7)));
   return new TransactionMessage({payerKey:owner,recentBlockhash,instructions:all}).compileToV0Message();
 }
-export function receiptPacket(base64) {
+export function receiptPacket(base64,simulation=false) {
   try {
     if(typeof base64!=="string"||base64.length>1644)return false;
     const bytes=Buffer.from(base64,"base64");
     if(bytes.length>1232||bytes.toString("base64")!==base64||bytes[0]!==1||bytes[65]!==128)return false;
+    if(simulation&&bytes.subarray(1,65).some(Boolean))return false;
     const tx=VersionedTransaction.deserialize(bytes), m=tx.message;
     if(m.addressTableLookups.length||m.header.numRequiredSignatures!==1||!bytes.equals(Buffer.from(tx.serialize())))return false;
     // Locate the receipt instruction independently of wallet annotations.
@@ -161,5 +162,6 @@ export function receiptPacket(base64) {
 export function receiptSimulation(params) {
   const [packet,o]=params;
   return params.length===2&&keysOnly(o,["commitment","encoding","sigVerify","replaceRecentBlockhash"])&&
-    o.encoding==="base64"&&o.commitment==="confirmed"&&o.sigVerify===false&&o.replaceRecentBlockhash===true&&receiptPacket(packet);
+    o.encoding==="base64"&&o.commitment==="confirmed"&&o.sigVerify===false&&
+    typeof o.replaceRecentBlockhash==="boolean"&&receiptPacket(packet,true);
 }

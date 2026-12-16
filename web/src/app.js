@@ -7,7 +7,7 @@ import { uploadHeaders } from "./projectUpload.js";
 import { supportsV1,launchpad } from "./v2launchpad.js";
 import { finishV1 } from "./v2wire.js";
 import { signSwap } from "./swapWallet.js";
-import { isReceiptTransaction } from "./presaleReceipts.js";
+import { isReceiptTransaction, verifyReceipt } from "./presaleReceipts.js";
 
 
 import { Buffer } from "buffer";
@@ -158,24 +158,23 @@ async function walletSign(tx, check, onRejected, signers) {
     throw e;
   }
   check();
-  const receipt=isReceiptTransaction(tx);
   const options={current:check,reviewFee:(fee,previous,upper)=>{
     const sol=n=>plain(n,9)+" SOL";
     return window.confirm("The wallet increased the network priority fee from "+sol(previous)+" to "+
       (upper?"up to ":"")+sol(fee)+". The reviewed instructions are unchanged. Send this transaction?");
   },simulate:async unsigned=>{
-    const {value}=await connection.simulateTransaction(unsigned,{sigVerify:false,commitment:"confirmed",
-      ...(receipt?{replaceRecentBlockhash:true}:{})});
+    const {value}=await connection.simulateTransaction(unsigned,{sigVerify:false,commitment:"confirmed"});
     if(value?.err!==null)throw Error("The updated transaction failed simulation. Refresh and try again. Nothing was sent.");
   }};
   let signed;
   if (versionOne) signed=await finishV1(tx,out.signedTransaction,signers,options);
-  else if (tx.version===0 && !receipt) {
+  else if (isReceiptTransaction(tx)) signed=await verifyReceipt(connection,tx,out.signedTransaction,options);
+  else if (tx.version===0) {
     // Jupiter requires its own account-snapshot and balance-delta checks.
     const {current,reviewFee}=options;
     signed=await verifyJupiter(tx,out.signedTransaction,{current,reviewFee});
   } else {
-    signed=await signSwap(receipt ? tx.message : tx.compileMessage(),out.signedTransaction,signers,options);
+    signed=await signSwap(tx.compileMessage(),out.signedTransaction,signers,options);
   }
   check();
   return connection.sendRawTransaction(signed, { maxRetries: 5, skipPreflight: false, preflightCommitment:"confirmed" });

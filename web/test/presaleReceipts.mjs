@@ -5,12 +5,12 @@ import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {ComputeBudgetProgram,Keypair,TransactionMessage,TransactionInstruction,PublicKey,VersionedTransaction} from "@solana/web3.js";
 import {USDC,wsol,native2022,releases,splitPin,receiptPacket,receiptMessage,receiptScan,receiptSimulation,saleAuthority,ownToken} from "../src/presaleWire.js";
-import {isReceiptTransaction,payment,presale,position,readPresales} from "../src/presaleReceipts.js";
+import {isReceiptTransaction,payment,presale,position,readPresales,verifyReceipt} from "../src/presaleReceipts.js";
 import {portfolioExtras,proofTotals} from "../src/portfolioExtras.js";
 import {TOKEN,TOKEN_2022} from "../src/amm.js";
 
 const key=n=>new PublicKey(Buffer.alloc(32,n));
-const owner=key(3),sale=key(4),mint=key(5),vault=key(6),receipt=key(7);
+const wallet=Keypair.generate(),owner=wallet.publicKey,sale=key(4),mint=key(5),vault=key(6),receipt=key(7);
 const blockhash=String(key(15)), genesis="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const now=BigInt(Math.floor(Date.now()/1000));
 const account=(owner,data,executable=false)=>({owner,data,executable});
@@ -169,12 +169,14 @@ async function simulateReceipt(address,pin,state,usdc,image){
       const i=keys.findIndex(p=>p.equals(destination));
       assert(i>=0);keys[i]=key(77);
       assert(!receiptPacket(Buffer.from(tx.tx.serialize()).toString("base64")));
+      keys[i]=destination;
     }
     active=false;assert.throws(()=>tx.beforeSign());await assert.rejects(prepare());active=true;
     for(const [buf,offset] of [[rc.data,72],[d.data,12],[d.data,53],[d.data,d.data.length-1],[p.data,4]]){
       buf[offset]^=1;await assert.rejects(prepare());buf[offset]^=1;
     }
     assert.equal(simulations,1);
+    return tx.tx;
 }
 test("only a frozen, byte-identical release can simulate a receipt, with no signing", {skip:!process.env.LEAN_LAUNCH_BUILDS},async()=>{
   for(const [address,pin] of legacy)for(const state of [1,2])for(const usdc of pin.scheduled?[false,true]:[false]){
@@ -330,6 +332,68 @@ test("portfolio payments retain supported wallet checks and exclude unrelated ac
     assert(!receiptPacket(Buffer.from(edit(owner,1)).toString("base64")));
     assert(!receiptPacket(Buffer.from(edit(key(80),6)).toString("base64")));
   }
+});
+
+test("only a prepared receipt can refresh its blockhash, with an exact unsigned recheck",async()=>{
+  const image=Buffer.alloc(80,45), hash=createHash("sha256").update(image).digest("hex");
+  const [address,pin]=splitPin(String(key(65)),4,hash,image.length);
+  releases.set(address,pin);
+  try{
+    for(const state of [1,2]){
+      const tx=await simulateReceipt(address,pin,state,state===2,image);
+      const edited=mutate=>{
+        const t=TransactionMessage.decompile(VersionedTransaction.deserialize(tx.serialize()).message);
+        t.recentBlockhash=String(key(55));
+        mutate?.(t.instructions);
+        const out=new VersionedTransaction(t.compileToV0Message());
+        out.sign([wallet]);
+        return out.serialize();
+      };
+      const fresh=edited(), events=[];
+      let expected=fresh, err=null;
+      const connection={simulateTransaction(unsigned,cfg){
+        events.push("simulation");
+        assert.deepEqual(cfg,{commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:false});
+        assert(unsigned.signatures.every(s=>!s.some(Boolean)));
+        assert.deepEqual(unsigned.message.serialize(),expected.slice(65));
+        const opt={...cfg,encoding:"base64"}, raw=Buffer.from(unsigned.serialize()).toString("base64");
+        assert(receiptSimulation([raw,opt]));
+        for(const extra of [{replaceRecentBlockhash:0},{replaceRecentBlockhash:undefined},{accounts:{}},
+          {sigVerify:true},{commitment:"processed"},{encoding:"base58"}])
+          assert(!receiptSimulation([raw,{...opt,...extra}]));
+        for(const replaceRecentBlockhash of [true,false])
+          assert(!receiptSimulation([Buffer.from(expected).toString("base64"),{...opt,replaceRecentBlockhash}]));
+        return {value:{err}};
+      }};
+      const check=(bytes,opts={})=>verifyReceipt(connection,tx,bytes,{current:()=>{},...opts});
+      const unchanged=VersionedTransaction.deserialize(tx.serialize());
+      unchanged.sign([wallet]);
+      assert.deepEqual(await check(unchanged.serialize()),unchanged.serialize());
+      await assert.rejects(signSwap(tx.message,fresh,[],{simulate:()=>assert.fail()}),/blockhash/);
+      await assert.rejects(verifyReceipt(connection,VersionedTransaction.deserialize(tx.serialize()),fresh,{}),/receipt changed/);
+      await assert.rejects(check(fresh,{current:()=>{throw Error("wallet switched")}}),/wallet switched/);
+      const bad=fresh.slice();bad[1]^=1;
+      await assert.rejects(check(bad),/signature/);
+      await assert.rejects(check(edited(ixs=>ixs.at(-1).data[0]^=1)),/instructions/);
+      await assert.rejects(check(edited(ixs=>ixs.at(-1).keys[0].isWritable=false)),/permissions/);
+      await assert.rejects(check(edited(ixs=>ixs.at(-1).keys[state===2?3:1].pubkey=key(98))),/instructions/);
+      assert.deepEqual(events,[]);
+      assert.deepEqual(await check(fresh),fresh);
+      assert.deepEqual(events,["simulation"]);
+      err="BlockhashNotFound";
+      await assert.rejects(check(fresh),/expired/);
+      err=null;
+      expected=edited(ixs=>{
+        ixs.unshift(ComputeBudgetProgram.setComputeUnitPrice({microLamports:12}));
+        ixs.push(new TransactionInstruction({programId:new PublicKey(LIGHTHOUSE),
+          keys:[{pubkey:owner,isSigner:false,isWritable:false}],data:Buffer.from([6,6,0,0])}));
+      });
+      await assert.rejects(check(expected,{reviewFee:()=>false}),/not approved/);
+      assert.deepEqual(await check(expected,{reviewFee:()=>{events.push("fee");return true}}),expected);
+      assert.deepEqual(events,["simulation","simulation","simulation","simulation","fee"]);
+      assert.equal(tx.message.recentBlockhash,blockhash);
+    }
+  }finally{releases.delete(address);}
 });
 
 async function simulateQuote(address,pin,image,state,quote,dec,quoteProgram=TOKEN,extensions=[]){

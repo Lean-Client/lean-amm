@@ -1,5 +1,6 @@
 import {PublicKey, SYSVAR_CLOCK_PUBKEY as clock, VersionedTransaction} from "@solana/web3.js";
 import {USDC, wsol, native2022, spl, extended, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
+import {signSwap} from "./swapWallet.js";
 
 // Only transactions assembled and simulated from a live receipt may take
 // the receipt path. A version number alone cannot distinguish a swap.
@@ -286,4 +287,25 @@ export async function payment(c,owner,r,current) {
   const ensureCurrent=()=>check(current());
   payments.add(tx);
   return {tx,signers:[],beforeSign:ensureCurrent,ensureCurrent};
+}
+
+export async function verifyReceipt(connection,tx,signed,{current,reviewFee}) {
+  check(isReceiptTransaction(tx)&&tx.version===0&&tx.message.header.numRequiredSignatures===1&&
+    !tx.message.addressTableLookups.length);
+  if(signed.length>1232)throw Error("Wallet checks made this transaction too large. Nothing was sent.");
+  // Copy only the blockhash onto a private copy of the approved receipt.
+  // Keep signSwap strict and force a recheck even for a blockhash-only edit.
+  const expected=VersionedTransaction.deserialize(tx.serialize()).message;
+  const {recentBlockhash}=VersionedTransaction.deserialize(signed).message;
+  const requireSimulation=expected.recentBlockhash!==recentBlockhash;
+  expected.recentBlockhash=recentBlockhash;
+  return signSwap(expected,signed,[],{current,reviewFee,requireSimulation,simulate:async unsigned=>{
+    // Verify the exact blockhash chosen by the wallet. Replacing it here
+    // could let an expired transaction pass simulation.
+    const {value}=await connection.simulateTransaction(unsigned,{
+      commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:false
+    });
+    if(value?.err==="BlockhashNotFound")throw Error("This transaction expired. Refresh your receipt and try again. Nothing was sent.");
+    if(value?.err!==null)throw Error("The updated receipt failed simulation. Refresh and try again. Nothing was sent.");
+  }});
 }
