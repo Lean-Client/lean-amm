@@ -177,7 +177,7 @@ function candle(time, open, high, low, close, volume) {
     close, volume:nonnegative(volume) };
 }
 
-function bars(trades, interval) {
+export function bars(trades, interval) {
   const out = [];
   for (const { time, price, total } of [...trades].reverse()) {
     const bucket = Math.floor(time / interval) * interval, last = out.at(-1);

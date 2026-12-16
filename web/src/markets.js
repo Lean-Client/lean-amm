@@ -1,6 +1,8 @@
 import { createChart, CrosshairMode } from "lightweight-charts";
 import { bindPresales } from "./presales.js";
 import { createMarketData } from "./marketData.js";
+import { marketFrame,liveHistory } from "./liveTrades.js";
+import { watchMarket } from "./marketStream.js";
 import { setupInsights } from "./marketInsights.js";
 import { setupAlerts } from "./priceAlerts.js";
 import { mountChecks } from "./verification.js";
@@ -112,6 +114,50 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     }
   } catch {}
   let rows=[],syncing=null,updated=0,cacheKey="",generation=0,detail=null,side="",mode="candles",unit="price",interval=300,series=null,chart=null,chartKey="",lastChart=null;
+  let stream=null;
+  function disconnect(){
+    if(!stream)return;
+    stream.stop?.();
+    cancelAnimationFrame(stream.render);
+    stream=null;
+    feedTime.classList.remove("mt-live");
+  }
+  function follow(p){
+    if(!api || !mainnet() || p.version!=="v2"){disconnect();return;}
+    if(stream?.pool===p.id && stream.base===p.base)return;
+    disconnect();
+    const active=stream={pool:p.id,base:p.base};
+    const selected=()=>stream===active && detail?.pair.id===p.id && detail.pair.base===p.base && !$("view-token").hidden;
+    active.stop=watchMarket({api,pool:p.id,onData:msg=>{
+      if(!selected())return false;
+      const prior=active.frame, next=marketFrame(prior,msg,detail.pair);
+      if(!next)return false;
+      active.frame=next;
+      // Idle keepalives must not reset a selected row or redraw the chart.
+      if(msg.type==="status" && next.live===prior.live &&
+        !next.trades.some(t=>t.t>=prior.at-86400 && t.t<next.at-86400)){
+        if(detail.history?.day)detail.history.sampled=next.at*1000;
+        return true;
+      }
+      if(!active.render)active.render=requestAnimationFrame(()=>{
+        active.render=null;
+        if(!selected() || !active.frame)return;
+        const history=liveHistory(detail.pair,active.frame,interval);
+        detail.history=history;
+        trades();draw(true);
+      });
+      return true;
+    },onStatus:state=>{
+      if(!selected() || !["paused","offline"].includes(state))return;
+      active.frame=null;
+      if(detail.history?.day){
+        detail.history.live=false;
+        detail.history.stale=true;
+        detail.history.day.partial=true;
+        stats(true);
+      }
+    }});
+  }
   function star(id,market){
     if(!tokens.isAddress(id))return false;
     opts.stars.has(id)?opts.stars.delete(id):opts.stars.add(id);
@@ -302,34 +348,43 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     mountChecks($("mkDetails"),{mint,pool:p?.pool,pools:pools(),legacyProgram,connection,
       external:p?.external?p.id:null},"token");
   }
-  function stats(){
+  function stats(tick=false){
     if(!detail)return;
     const p=detail.pair,h=detail.history;
-    showChecks(p.base,p);
-    alerts.select(p);insights(p.base,pools(),p.id);
-    feedTime.textContent=!h?"Loading…":h.unavailable?"Unavailable":h.stale?"Cached prices":h.through?"Through "+new Date(h.through*1000).toLocaleTimeString():
+    if(!tick){
+      showChecks(p.base,p);
+      alerts.select(p);insights(p.base,pools(),p.id);
+    }
+    feedTime.classList.toggle("mt-live",!!h?.live);
+    feedTime.textContent=!h?"Loading…":h.unavailable?"Unavailable":h.stale?"Cached prices":h.live?"Live":h.through?"Through "+new Date(h.through*1000).toLocaleTimeString():
       h.sampled?"Read "+new Date(h.sampled).toLocaleTimeString():"";
-    feedTime.title=h?.through?new Date(h.through*1000).toLocaleString():"";
+    feedTime.title=h?.live?"Confirmed trades can change until finalized. Last update "+new Date(h.sampled).toLocaleTimeString():h?.through?new Date(h.through*1000).toLocaleString():"";
     const usdHistory=h?.currency==="USD";
     const currency=h?.currency || (known(p.price)?"USD":p.quote);
     const end=h?.candles?.at(-1)?.close;
-    const value=currency==="USD" ? (p.price??end) : (p.quotePrice??end);
+    const last=h?.day && known(end);
+    const value=last?end:currency==="USD" ? (p.price??end) : (p.quotePrice??end);
     const scaled=unit==="cap" && p.supply>0;
     $("tkPrice").textContent=scaled&&known(value)?currency==="USD"?usd(value*p.supply):amount(value*p.supply)+" "+tokens.label(currency):px(value,currency);
-    $("mkQuote").textContent=scaled?"Fully diluted value":"Price";
+    $("mkQuote").textContent=scaled?"Fully diluted value":last?"Last trade":"Price";
     $("mkVenueLabel").textContent=venue(p)+" · "+tokens.label(p.base)+" / "+tokens.label(p.quote);
-    $("tkChange").textContent=known(p.change)?pct(p.change)+" 24h":"";
-    $("tkChange").className=color(p.change);
+    const change=h?.day?h.day.change:p.change;
+    $("tkChange").textContent=known(change)?pct(change)+" 24h":"";
+    $("tkChange").className=color(change);
     $("ckMcap").disabled=!(p.supply>0);
     $("ckMcap").title=p.supply>0?"Price × total supply":"Supply unavailable";
     $("ckMcap").setAttribute("aria-pressed",String(scaled));
     $("ckPrice").setAttribute("aria-pressed",String(!scaled));
     $("tkMcap").previousElementSibling.textContent=p.capKind==="supply"?"FDV":"Market cap";
-    $("tkMcap").textContent=usd(p.cap);
+    $("tkMcap").textContent=usd(last&&usdHistory&&p.supply>0?end*p.supply:p.cap);
     $("tkLiq").textContent=usd(p.liquidity);
-    $("tkVolume").textContent=vol(p);
-    $("tkTrades").textContent=known(p.trades)?p.trades.toLocaleString("en-US"):"—";
+    const day=h?.day, floor=day?.partial?"≥ ":"";
+    $("tkVolume").textContent=day?known(day.volume)?floor+(usdHistory?usd(day.volume):px(day.volume,currency)):"—":vol(p);
+    const count=day?day.count:p.trades;
+    $("tkTrades").textContent=known(count)?floor+count.toLocaleString("en-US"):"—";
+    $("tkVolume").title=$("tkTrades").title=day?.partial||p.volumeLowerBound&&!day?"Partial 24h history. Totals include only observed trades.":"";
     $("mkSource").textContent=h ? [h.source||venue(p),currency==="USD"?"USD":tokens.label(currency),h.partial?"Partial history":"",usdHistory&&!p.external?"Current quote conversion":""].filter(Boolean).join(" · ") : "Loading market data…";
+    if(tick)return;
     $("mkDetails").hidden=false;
     $("mkDetails").innerHTML=`<h3>Market details</h3><div class="facts">
       <div><span>Chart market</span><b>${venue(p)}</b></div>
@@ -340,9 +395,9 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
       </div><p class="sub">${new URLSearchParams(location.search).get("pool")?"Trading is pinned to this Lean pool.":"The chart follows this pool. Your order may use a different route."}</p>`;
     favorite();
   }
-  function draw(){
+  function draw(tick=false){
     if(!detail)return;
-    stats();
+    stats(tick);
     const rec=detail.history,p=detail.pair;
     if(!rec)return empty("Reading market history…");
     const factor=unit==="cap" && p.supply>0?p.supply:1;
@@ -389,9 +444,25 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
       $("ckValues").innerHTML='<span>'+new Date(b.time*1000).toISOString().slice(5,16).replace("T"," ")+" UTC</span>"+[["O",b.open],["H",b.high],["L",b.low],["C",b.close],["Vol",b.volume]].map(([l,n])=>`<span>${l} <b class="${color(b.close-b.open)}">${l==="Vol"?amount(n):formatter(n)}</b></span>`).join("");
     };
     const first=!lastChart;
+    // An open candle can change many times. Keep the user's scroll, zoom
+    // and crosshair, replacing history only when earlier buckets changed.
+    const pricePoint=b=>mode==="line"?{time:b.time,value:b.close}:{time:b.time,open:b.open,high:b.high,low:b.low,close:b.close};
+    const volumePoint=b=>({time:b.time,value:b.volume,color:(b.close>=b.open?up:down)+"50"});
+    const tail=tick && !first && bars.length>=lastChart.bars.size &&
+      bars[lastChart.bars.size-1].time===lastChart.last.time &&
+      bars.slice(0,lastChart.bars.size-1).every(b=>{
+        const old=lastChart.bars.get(b.time);
+        return old && ["open","high","low","close","volume"].every(k=>old[k]===b[k]);
+      });
+    const start=tail?lastChart.bars.size-1:0;
     lastChart={bars:new Map(bars.map(b=>[b.time,b])),last:bars.at(-1),legend,up,down};
-    series.main.setData(mode==="line"?bars.map(b=>({time:b.time,value:b.close})):bars.map(({time,open,high,low,close})=>({time,open,high,low,close})));
-    series.volume.setData(bars.filter(b=>known(b.volume)&&b.volume>=0).map(b=>({time:b.time,value:b.volume,color:(b.close>=b.open?up:down)+"50"})));
+    if(tail)for(const b of bars.slice(start)){
+      series.main.update(pricePoint(b));
+      series.volume.update(volumePoint(b));
+    }else{
+      series.main.setData(bars.map(pricePoint));
+      series.volume.setData(bars.filter(b=>known(b.volume)&&b.volume>=0).map(volumePoint));
+    }
     legend(lastChart.last);
     if(first){
       const few=bars.length<14;
@@ -405,6 +476,7 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     const selection=current(mint);
     if(!selection.p)showChecks(mint,null);
     if(!detail || detail.pair.base!==mint || detail.pair.id!==selection.p?.id){
+      disconnect();
       onPress("mkTradesFilter","side","");
       side="";detail=null;favorite();alerts.select(null);insights(mint,pools());feedTime.textContent="";
       empty("Loading market…");
@@ -446,14 +518,16 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
       };
       showVenues(candidates);
       if(detail && detail.pair.id!==p.id){
+        disconnect();
         empty("Loading market…");detail=null;side="";onPress("mkTradesFilter","side","");
         trades();
       }
       if(!detail)detail={pair:p,history:null};
       else detail.pair=p;
+      follow(p);
       stats();nativeInfo(p);
       const old=detail.history;
-      const data=service.history(p,interval).catch(()=>null);
+      const data=stream?.frame?null:service.history(p,interval).catch(()=>null);
       const sameMarket=()=>current(mint).candidates.find(row=>row.id===p.id)||p;
       syncing.then(()=>{if(!stale()&&detail){
         const updated=current(mint);
@@ -462,6 +536,10 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
         detail.pair=sameMarket();stats();
       }});
       const result=await data;if(stale())return;
+      if(stream?.frame){
+        detail.history=liveHistory(detail.pair,stream.frame,interval);
+        trades();draw(true);return;
+      }
       if(!result || result.unavailable && old?.candles?.length){
         if(old?.candles?.length){old.stale=true;feedTime.textContent="Cached prices";$("mkSource").textContent="Refresh unavailable · showing last sample";return;}
       }
@@ -486,7 +564,7 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
   };
   $("ckFit").onclick=()=>chart?.timeScale().fitContent();
   new MutationObserver(()=>{if(detail&&!$("view-token").hidden)draw();}).observe(document.documentElement,{attributes:true,attributeFilter:["data-theme"]});
-  function close(){generation++;reset();detail=null;alerts.select(null);insights(null);}
+  function close(){generation++;disconnect();reset();detail=null;alerts.select(null);insights(null);}
   // Reuse price, volume and candle caches from the pair explorer. No
   // background market polling on the AMM-only page or below a closed tab.
   const front=document.documentElement.hasAttribute("data-client");

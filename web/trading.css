@@ -37,6 +37,8 @@
 .mt-markers[aria-pressed=true] span+span {color:var(--bad)}
 .mt-trade-tools button:disabled {opacity:.6;cursor:default}
 .mt-time {font-variant-numeric:tabular-nums}
+.mt-time.mt-live {display:inline-flex;align-items:center;gap:6px;color:var(--ok);font-weight:600}
+.mt-time.mt-live::before {content:"";height:6px;width:6px;background:currentColor;border-radius:50%}
 #tkTradeRows [data-bar] {color:var(--ink-2);font-weight:500;text-decoration:underline dotted var(--edge);text-underline-offset:4px}
 #tkTradeRows .mt-active {background:var(--tint)}
 #tkTradeRows [data-bar]:hover {color:var(--accent)}

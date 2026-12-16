@@ -139,5 +139,11 @@ export function createV2Index({ upstream, prices, now = Date.now, enabled = V2_H
     try { return route(url); }
     catch (e) { return e instanceof InvalidQuery ? bad() : unavailable(); }
   }
-  return { refresh, get };
+  // The stream reads the same pinned pool identities and finalized history
+  // atomically. It never inserts provisional trades into the public index.
+  function snapshot() {
+    return latest && now()-latest.updated <= MAX_AGE
+      ? { pin:latest.pin, pools:latest.pools, history } : null;
+  }
+  return { refresh, get, snapshot };
 }

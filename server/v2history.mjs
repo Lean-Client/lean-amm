@@ -22,10 +22,40 @@ function delta(meta, index, side) {
   return balance(meta.postTokenBalances) - balance(meta.preTokenBalances);
 }
 
-// Each v2 TransferChecked has exactly the source, mint, destination and
-// authority here. Hook invocations and other extra accounts are outside
-// this decoder. Never infer a previous epoch's fee from the current mint.
-function transfer(tx, all, root, ix, side, src, dst, auth) {
+// A router can spend a Token-2022 credit in another leg of the same
+// transaction. With exactly one incoming transfer, its net credit is
+// post - pre + all checked debits. Two incoming transfers are ambiguous
+// because each may have paid a different fee. Never use today's mint fee.
+function settlement(tx, all, index, side) {
+  let incoming = 0n, spent = 0n;
+  const wrappers = new Set();
+  for (let i = 0; i < all.length; i++) {
+    const x = all[i];
+    if (x.program !== TOKEN_2022 || !x.accounts.includes(index)) continue;
+    const data = decode(x.data);
+    check(x.keys.length === 4 && x.keys[1] === side.mint && x.keys[0] !== x.keys[2] &&
+      data.length === 10 && data[0] === 12 && data[9] === side.decimals &&
+      (i+1 === all.length || all[i+1].depth <= x.depth));
+    const sent = data.readBigUInt64LE(1);
+    check(sent > 0n);
+    if (x.accounts[0] === index) spent += sent;
+    else {
+      check(x.accounts[2] === index && !incoming);
+      incoming = sent;
+    }
+    // A CPI's callers necessarily pass the token account to their children.
+    // Any other instruction referencing this account remains unexplained.
+    for (let p = x.parent; p; p = p.parent) wrappers.add(p);
+  }
+  check(all.every(x => !x.accounts.includes(index) || x.program === TOKEN_2022 ||
+    (x.program !== TOKEN && wrappers.has(x))));
+  const received = delta(tx.meta,index,side) + spent;
+  check(incoming ? received > 0n && received <= incoming : received === 0n);
+  return received;
+}
+
+// Hook invocations and other extra accounts are outside this decoder.
+function transfer(tx, all, ix, side, src, dst, auth) {
   check(ix?.program === side.tokenProgram && ix.keys.length === 4 &&
     ix.keys[0] === src && ix.keys[1] === side.mint && ix.keys[2] === dst && ix.keys[3] === auth);
   const data = decode(ix.data);
@@ -33,12 +63,9 @@ function transfer(tx, all, root, ix, side, src, dst, auth) {
   const sent = data.readBigUInt64LE(1);
   check(sent > 0n);
   if (side.tokenProgram === TOKEN) return { sent, received:sent };
-  // Aggregate balance deltas are attributable to this instruction only
-  // when no other instruction can have moved either account's tokens.
-  check(side.tokenProgram === TOKEN_2022 && !all.some(x =>
-    x !== root && x !== ix && (x.keys.includes(src) || x.keys.includes(dst))));
-  const received = delta(tx.meta,ix.accounts[2],side);
-  check(delta(tx.meta,ix.accounts[0],side) === -sent && received > 0n && received <= sent);
+  check(side.tokenProgram === TOKEN_2022);
+  settlement(tx,all,ix.accounts[0],side);
+  const received = settlement(tx,all,ix.accounts[2],side);
   return { sent, received };
 }
 
@@ -55,8 +82,8 @@ function swap(tx, all, i, data, pools, sig) {
   const [first,second,next] = all.slice(i+1,i+4);
   check(root.depth > 0 && first?.depth === root.depth+1 && second?.depth === root.depth+1 &&
     (!next || (next.depth > 0 && next.depth <= root.depth)));
-  const paid = transfer(tx,all,root,first,input,ui,vi,user);
-  const got = transfer(tx,all,root,second,output,vo,uo,auth);
+  const paid = transfer(tx,all,first,input,ui,vi,user);
+  const got = transfer(tx,all,second,output,vo,uo,auth);
   check(paid.sent === data.readBigUInt64LE(2) && got.received >= data.readBigUInt64LE(10));
   // Executed B per A in whole-token units, including any transfer costs
   // borne by the trader. Never reconstruct a reserve ratio from vault deltas.
@@ -76,10 +103,15 @@ export function swaps(tx, pools, sig, opened = []) {
   const m = tx.transaction.message, lookup = tx.meta.loadedAddresses;
   const ids = [...m.accountKeys,...(lookup?.writable ?? []),...(lookup?.readonly ?? [])];
   check(ids.length <= 256 && ids.every(isAddress) && new Set(ids).size === ids.length);
-  const all = [];
+  const all = [], stack = [];
   const add = (ix,depth) => {
     check(ids[ix.programIdIndex] && Array.isArray(ix.accounts) && ix.accounts.every(k => ids[k]));
-    all.push({ program:ids[ix.programIdIndex], keys:ix.accounts.map(k => ids[k]), accounts:ix.accounts, data:ix.data, depth });
+    check(positive(depth) && depth <= stack.length+1);
+    stack.length = depth-1;
+    const row = { program:ids[ix.programIdIndex], keys:ix.accounts.map(k => ids[k]),
+      accounts:ix.accounts, data:ix.data, depth, parent:stack.at(-1) };
+    stack.push(row);
+    all.push(row);
   };
   const groups = new Map();
   for (const group of tx.meta.innerInstructions) {
@@ -109,10 +141,20 @@ export function swaps(tx, pools, sig, opened = []) {
 // invented zero-volume block. Each refresh advances into older cache misses
 // at a limited rate. No request to the public index triggers an RPC call.
 export async function loadHistory(rpc, state, pin, cache) {
-  const until = await rpc("getBlockTime", [pin.slot]);
-  const rows = await rpc("getSignaturesForAddress", [V2_PROGRAM,
-    { limit:WINDOW, commitment:"finalized", minContextSlot:pin.slot }]);
-  check(positive(until) && Array.isArray(rows) && rows.length <= WINDOW);
+  // The history RPC can briefly trail the node that supplied the finalized
+  // program slot. Retry a failed header read once against the same pin.
+  async function header(method, args, valid) {
+    const first = await rpc(method,args).catch(() => null);
+    if (valid(first)) return first;
+    await new Promise(resolve => setTimeout(resolve,750));
+    const second = await rpc(method,args);
+    check(valid(second));
+    return second;
+  }
+  const until = await header("getBlockTime", [pin.slot], positive);
+  const rows = await header("getSignaturesForAddress", [V2_PROGRAM,
+    { limit:WINDOW, commitment:"finalized", minContextSlot:pin.slot }],
+    list => Array.isArray(list) && list.length > 0 && list.length <= WINDOW);
   const trades = [], gaps = [], opened = [], kept = new Map(), visited = new Set();
   let genesis = false, previous = Infinity, from = null, reads = 0;
   for (const row of rows) {
@@ -128,8 +170,15 @@ export async function loadHistory(rpc, state, pin, cache) {
       genesis = true;
       break;
     }
-    check(positive(t) && t <= until && row.err !== undefined);
-    if (row.err === null) {
+    // A missing timestamp cannot establish coverage. Preserve the newer
+    // prefix, excluding the entire oldest observed second as usual.
+    if (t == null) {
+      check(from !== null);
+      break;
+    }
+    check(positive(t) && t <= until);
+    if (row.err === undefined) gaps.push(t);
+    else if (row.err === null) {
       let item = cache.get(sig);
       if (!item) {
         if (reads >= MAX_NEW) break;

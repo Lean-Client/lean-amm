@@ -1,4 +1,5 @@
 import { createV2Index } from "./v2index.mjs";
+import { createMarketStream } from "./v2stream.mjs";
 import { createTokenCache } from "./tokenCache.mjs";
 // Lean AMM's backend: what the market page asks a server for, so that a visitor's browser does as little
 // as possible and never holds an RPC key.
@@ -584,9 +585,12 @@ function slot(table, ip, res, most, each) {
 // progress for 75 s (an answer nobody reads) is closed
 const v2Index = createV2Index({ upstream, prices:mints => tokenInfo(mints, false),
   enabled:process.env.AMM_HISTORY_DISABLED === "1" ? false : undefined });
+const streams={all:0,by:new Map()};
+const markets=v2Index && createMarketStream({index:v2Index,upstream,upstreamUrl:UPSTREAM});
 if (v2Index) {
-  void v2Index.refresh();
-  setInterval(() => { void v2Index.refresh(); }, 60000).unref();
+  const refresh=()=>v2Index.refresh().then(markets.reconcile);
+  void refresh();
+  setInterval(refresh,60000).unref();
 }
 
 const server = http.createServer({ requestTimeout: 30000, connectionsCheckingInterval: 5000 }, async (req, res) => {
@@ -601,6 +605,11 @@ const server = http.createServer({ requestTimeout: 30000, connectionsCheckingInt
     if (url.pathname === "/health") return send(res, 200, { ok: true, program: PROGRAM, upstream: UPSTREAM.includes("helius") ? "helius" : "public", indexedThrough: Math.floor(indexedAt / 1000), transactions: seen.size });
     if (v2Index && url.pathname.startsWith("/v2/") && req.method === "GET") {
       if (tooMany(ip, false)) return send(res, 429, { error:"too many requests" });
+      if (url.pathname === "/v2/stream") {
+        const status=markets.attach(url,res,()=>slot(streams,ip,res,1200,12));
+        if(status!==200)send(res,status,{error:"Market stream unavailable"});
+        return;
+      }
       const { status, body } = v2Index.get(url);
       return send(res, status, body, "application/json", status === 200 ? "public, max-age=10" : "no-store");
     }

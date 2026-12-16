@@ -362,6 +362,74 @@ const failed = tx(); failed.meta.err={InstructionError:[0,"failed"]};
 const failures = await ready({transactions:[reverse(),failed]});
 assert.equal(failures.read(volumeURL).swaps,1);
 assert.equal(failures.read(tradesURL).coverage.unresolved,0);
+
+// Routed Token-2022. A wallet receives the proceeds of the previous CPI
+// before selling, or spends this swap's payout in a subsequent CPI. Cover
+// payer and recipient sides, including a 1% transfer fee and a zero net
+// change on the shared intermediate account.
+function routed(forward) {
+  const x = tx({forward,spent:1_000_000n,sent:1_200_000n});
+  const m = x.transaction.message, [leg] = m.instructions;
+  const transfers = x.meta.innerInstructions[0].instructions;
+  m.accountKeys.push(key("router"),key("anotherVenue"),key("otherVault"));
+  const middle = forward ? 7 : 8, mint = forward ? 3 : 4;
+  const [a,b] = forward ? [14,middle] : [middle,14];
+  const data = Buffer.alloc(10); data[0] = 12; data[9] = 6;
+  const gross = forward ? 1_010_102n : 1_188_000n;
+  data.writeBigUInt64LE(gross,1);
+  const other = [
+    {programIdIndex:13,accounts:[0,14,middle,mint],stackHeight:2,data:"1"},
+    {programIdIndex:forward ? 9 : 10,accounts:[a,mint,b,0],stackHeight:3,data:encode(data)},
+  ];
+  const lean = [{...leg,stackHeight:2},...transfers.map(t=>({...t,stackHeight:3}))];
+  m.instructions = [{programIdIndex:12,accounts:[...leg.accounts,11,13,14],data:"1"}];
+  x.meta.innerInstructions[0].instructions = forward ? [...other,...lean] : [...lean,...other];
+  const record = balances => balances.find(r=>r.accountIndex===middle).uiTokenAmount;
+  record(x.meta.postTokenBalances).amount = record(x.meta.preTokenBalances).amount;
+  return x;
+}
+for (const forward of [true,false]) {
+  const good = await ready({transactions:[routed(forward)]});
+  const report = good.read(tradesURL);
+  assert.equal(report.coverage.unresolved,0);
+  const [trade] = report.trades;
+  assert.equal(trade.vaultIn,forward ? "990000" : "1000000");
+  assert.equal(trade.out,forward ? "1200000" : "1188000");
+  assert.equal(good.read(volumeURL).swaps,1);
+}
+for (const edit of [
+  x=>{ x.meta.innerInstructions[0].instructions.push({...x.meta.innerInstructions[0].instructions[1]}); },
+  x=>{ x.meta.innerInstructions[0].instructions[1].data = "1"; },
+  x=>{ x.meta.innerInstructions[0].instructions[1].accounts.push(2); },
+  x=>{ x.meta.innerInstructions[0].instructions[1].accounts[1] = 4; },
+  x=>{ x.meta.postTokenBalances[0].uiTokenAmount.amount = String((1n<<62n)+10103n); },
+  x=>{ x.meta.innerInstructions[0].instructions[1].stackHeight = 5; },
+]) {
+  const x = routed(true);
+  edit(x);
+  const bad = await ready({transactions:[x]});
+  assert.equal(bad.read(tradesURL).coverage.unresolved,1);
+  bad.read(volumeURL,503);
+}
+
+let missingTime = true, missingRows = true;
+const recovered = await ready({alter(method,j){
+  if(method==="getBlockTime" && missingTime) { missingTime=false; j.result=null; }
+  if(method==="getSignaturesForAddress" && missingRows) { missingRows=false; throw Error("transient"); }
+}});
+assert.equal(recovered.read(volumeURL).swaps,2);
+assert.equal(recovered.reads.filter(x=>x==="getSignaturesForAddress").length,2);
+const clipped = await ready({alter(method,j){
+  if(method==="getSignaturesForAddress")j.result[1].blockTime=null;
+}});
+assert.equal(clipped.read(tradesURL).trades.length,1);
+assert.equal(clipped.read(tradesURL).coverage.indexedFrom,2111);
+clipped.read(volumeURL,503);
+const unknown = await ready({alter(method,j){
+  if(method==="getSignaturesForAddress")delete j.result[1].err;
+}});
+assert.equal(unknown.read(tradesURL).coverage.unresolved,1);
+unknown.read(volumeURL,503);
 const limited = await ready({alter(method,j){if(method==="getSignaturesForAddress") j.result.pop();}});
 assert.equal(limited.read(tradesURL).coverage.indexedFrom,2103);
 limited.read(volumeURL,503);
