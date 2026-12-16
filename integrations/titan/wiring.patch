@@ -1,0 +1,348 @@
+diff --git a/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs b/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
+index d77a204..972b92d 100644
+--- a/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
++++ b/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
+@@ -7,7 +7,7 @@ use anchor_spl::token_2022::{close_account, CloseAccount, ID as TOKEN_PROGRAM_20
+ use anchor_spl::token_interface::{transfer_checked, TransferChecked};
+
+ use crate::error::TemplateError;
+-use crate::instructions::venues::raydium_amm;
++use crate::instructions::venues::{lean_amm_v2, raydium_amm};
+ use crate::state::{SwapSpecInputV2, TitanPda, Venue, MAX_MINTS, MAX_SWAPS};
+
+ #[derive(Accounts)]
+@@ -344,12 +344,10 @@ fn perform_cpi_swap<'info>(
+ ) -> Result<()> {
+     let instructions = match swap.venue {
+         Venue::RaydiumAmm => raydium_amm::swap_base_in_v2(amount, account_metas)?,
+-        // FILL_IN: add your venue dispatch arm here.
+-        Venue::TemplateVenue { zero_for_one } => {
+-            // Pass every CPI-specific field from the `Venue` variant into your adapter.
+-            let _ = (zero_for_one, amount, account_metas);
+-            todo!("replace TemplateVenue dispatch with your venue CPI module")
+-        }
++        Venue::LeanAmmV2 {
++            zero_for_one,
++            minimum_out,
++        } => lean_amm_v2::swap(zero_for_one, minimum_out, amount, account_metas)?,
+     };
+
+     for instruction in instructions.iter() {
+diff --git a/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs b/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
+index f436941..9e624cb 100644
+--- a/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
++++ b/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
+@@ -1,8 +1,2 @@
++pub mod lean_amm_v2;
+ pub mod raydium_amm;
+-// FILL_IN: add `pub mod your_venue;` here.
+-pub mod template;
+-
+-#[allow(dead_code)]
+-fn fill_in_venue_module() -> ! {
+-    todo!("add pub mod your_venue for your venue CPI adapter")
+-}
+diff --git a/program-template/programs/titan-v3-venue-template/src/instructions/venues/template.rs b/program-template/programs/titan-v3-venue-template/src/instructions/venues/template.rs
+deleted file mode 100644
+index 01642e9..0000000
+--- a/program-template/programs/titan-v3-venue-template/src/instructions/venues/template.rs
++++ /dev/null
+@@ -1,27 +0,0 @@
+-use anchor_lang::{prelude::*, solana_program::instruction::Instruction};
+-
+-// FILL_IN: replace this with your venue program id.
+-pub const TEMPLATE_PROGRAM_ID: Pubkey = pubkey!("11111111111111111111111111111111");
+-
+-// FILL_IN: replace this with your venue's real swap discriminator.
+-const SWAP_DISCRIMINATOR: &[u8] = &[0];
+-
+-// `zero_for_one` is only an example CPI parameter. If your venue needs more
+-// parameters, add them to the `Venue` enum variant and pass them from
+-// `perform_cpi_swap`.
+-pub fn swap(
+-    zero_for_one: bool,
+-    amount_in: u64,
+-    account_metas: &[AccountMeta],
+-) -> Result<Vec<Instruction>> {
+-    if TEMPLATE_PROGRAM_ID == Pubkey::default() {
+-        todo!("replace TEMPLATE_PROGRAM_ID with your venue program id")
+-    }
+-    if SWAP_DISCRIMINATOR == [0] {
+-        todo!("replace SWAP_DISCRIMINATOR with your venue's real swap discriminator")
+-    }
+-
+-    // FILL_IN: replace this serialization with your venue's swap instruction layout.
+-    let _ = (zero_for_one, amount_in, account_metas);
+-    todo!("replace template swap serialization with your venue's instruction layout")
+-}
+diff --git a/program-template/programs/titan-v3-venue-template/src/state.rs b/program-template/programs/titan-v3-venue-template/src/state.rs
+index 1b9b31e..c9a74af 100644
+--- a/program-template/programs/titan-v3-venue-template/src/state.rs
++++ b/program-template/programs/titan-v3-venue-template/src/state.rs
+@@ -6,9 +6,10 @@ pub const MAX_MINTS: usize = 12;
+ #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Copy, Eq, Debug)]
+ pub enum Venue {
+     RaydiumAmm,
+-    // FILL_IN: add your venue variant here. Include any CPI parameters the
+-    // router must pass to your venue adapter, such as direction flags.
+-    TemplateVenue { zero_for_one: bool },
++    LeanAmmV2 {
++        zero_for_one: bool,
++        minimum_out: u64,
++    },
+ }
+
+ #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Copy, Eq, Debug)]
+diff --git a/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs b/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
+index 7cbf0d8..c753e01 100644
+--- a/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
++++ b/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
+@@ -5,7 +5,11 @@
+ //! When you add your venue variant, add it to both enums in the same position
+ //! and to the `cases` list below.
+
++use solana_instruction::AccountMeta;
++use solana_pubkey::Pubkey;
+ use titan_integration_template::swap_route::Venue as RouteBuilderVenue;
++use titan_integration_template::your_venue::{swap_data, PROGRAM};
++use titan_v3_venue_template::instructions::venues::lean_amm_v2;
+ use titan_v3_venue_template::state::Venue as ProgramVenue;
+
+ #[test]
+@@ -13,16 +17,24 @@ fn venue_enum_matches_route_builder() {
+     let cases = [
+         (ProgramVenue::RaydiumAmm, RouteBuilderVenue::RaydiumAmm),
+         (
+-            ProgramVenue::TemplateVenue {
++            ProgramVenue::LeanAmmV2 {
+                 zero_for_one: false,
++                minimum_out: 257,
+             },
+-            RouteBuilderVenue::TemplateVenue {
++            RouteBuilderVenue::LeanAmmV2 {
+                 zero_for_one: false,
++                minimum_out: 257,
+             },
+         ),
+         (
+-            ProgramVenue::TemplateVenue { zero_for_one: true },
+-            RouteBuilderVenue::TemplateVenue { zero_for_one: true },
++            ProgramVenue::LeanAmmV2 {
++                zero_for_one: true,
++                minimum_out: 513,
++            },
++            RouteBuilderVenue::LeanAmmV2 {
++                zero_for_one: true,
++                minimum_out: 513,
++            },
+         ),
+     ];
+
+@@ -36,3 +48,57 @@ fn venue_enum_matches_route_builder() {
+         );
+     }
+ }
++
++fn lean_amm_v2_metas() -> Vec<AccountMeta> {
++    let key = |i| Pubkey::new_from_array([i; 32]);
++    vec![
++        AccountMeta::new_readonly(key(9), true),
++        AccountMeta::new(key(1), false),
++        AccountMeta::new_readonly(key(2), false),
++        AccountMeta::new_readonly(key(3), false),
++        AccountMeta::new_readonly(key(4), false),
++        AccountMeta::new(key(5), false),
++        AccountMeta::new(key(6), false),
++        AccountMeta::new(key(7), false),
++        AccountMeta::new(key(8), false),
++        AccountMeta::new_readonly(spl_token::ID, false),
++        AccountMeta::new_readonly(spl_token::ID, false),
++    ]
++}
++
++#[test]
++fn lean_amm_v2_exact_in_matches_native_swap() {
++    let metas = lean_amm_v2_metas();
++    let amount = 0x0102_0304_0506_0708;
++    for (zero_for_one, dir) in [(true, 0), (false, 1)] {
++        let instructions = lean_amm_v2::swap(zero_for_one, 513, amount, &metas).unwrap();
++        assert_eq!(instructions.len(), 1);
++        let ix = &instructions[0];
++        assert_eq!(ix.program_id, PROGRAM);
++        assert_eq!(ix.accounts, metas);
++        assert_eq!(
++            ix.data,
++            [3, dir, 8, 7, 6, 5, 4, 3, 2, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0]
++        );
++        assert_eq!(ix.data, swap_data(zero_for_one, amount, 513));
++    }
++}
++
++#[test]
++fn lean_amm_v2_rejects_malformed_legs() {
++    let mut metas = lean_amm_v2_metas();
++    assert!(lean_amm_v2::swap(true, 1, 0, &metas).is_err());
++    assert!(lean_amm_v2::swap(true, 1, 1, &metas[..10]).is_err());
++    assert!(lean_amm_v2::swap(true, 0, 1, &metas).is_err());
++    metas.push(AccountMeta::new_readonly(PROGRAM, false));
++    assert!(lean_amm_v2::swap(true, 1, 1, &metas).is_err());
++    metas.pop().unwrap();
++    metas[0].is_signer = false;
++    assert!(lean_amm_v2::swap(true, 1, 1, &metas).is_err());
++    metas[0].is_signer = true;
++    for i in [1, 5, 6, 7, 8] {
++        metas[i].is_writable = false;
++        assert!(lean_amm_v2::swap(true, 1, 1, &metas).is_err());
++        metas[i].is_writable = true;
++    }
++}
+diff --git a/src/swap_route/mod.rs b/src/swap_route/mod.rs
+index 13bba8c..efb222e 100644
+--- a/src/swap_route/mod.rs
++++ b/src/swap_route/mod.rs
+@@ -49,15 +49,10 @@ pub const ROUTE_WEIGHT_ALL: u32 = 1_000_000_000;
+ #[derive(BorshSerialize, BorshDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
+ pub enum Venue {
+     RaydiumAmm,
+-    // FILL_IN: add your venue variant here, in the SAME position as in
+-    // `state.rs`. Include any CPI parameters the router must pass to your venue
+-    // adapter, such as direction flags.
+-    TemplateVenue { zero_for_one: bool },
+-}
+-
+-#[allow(dead_code)]
+-fn fill_in_route_venue_variant() -> ! {
+-    todo!("add your route Venue variant in the same position as the program enum")
++    LeanAmmV2 {
++        zero_for_one: bool,
++        minimum_out: u64,
++    },
+ }
+
+ impl Venue {
+@@ -96,10 +91,27 @@ pub fn protocol_to_venue(
+ ) -> Result<Venue, TradingVenueError> {
+     match venue.protocol() {
+         PoolProtocol::RaydiumAMM => Ok(Venue::RaydiumAmm),
+-        // FILL_IN: map your PoolProtocol variant to your Venue variant.
+-        PoolProtocol::YourPoolProtocol => {
+-            let _ = (venue, request);
+-            todo!("map YourPoolProtocol to your Venue variant")
++        PoolProtocol::LeanAmmV2 => {
++            let [a, b] = venue.get_token_info() else {
++                return Err(TradingVenueError::NotInitialized(venue.market_id().into()));
++            };
++            let pair = [request.input_mint, request.output_mint];
++            if request.swap_type != crate::trading_venue::SwapType::ExactIn {
++                return Err(TradingVenueError::ExactOutNotSupported);
++            }
++            if pair != [a.pubkey, b.pubkey] && pair != [b.pubkey, a.pubkey] {
++                return Err(TradingVenueError::InvalidMint("mint pair mismatch".into()));
++            }
++            // QuoteRequest has no user slippage field. Preserve the quoted
++            // leg credit, including when the native instruction is rebuilt.
++            let minimum_out = venue.quote(request.clone())?.expected_output;
++            if minimum_out == 0 {
++                return Err(TradingVenueError::NoQuotableValue(venue.market_id().into()));
++            }
++            Ok(Venue::LeanAmmV2 {
++                minimum_out,
++                zero_for_one: request.input_mint == a.pubkey,
++            })
+         }
+     }
+ }
+@@ -343,15 +355,20 @@ mod tests {
+     fn venue_borsh_bytes_are_stable() {
+         assert_eq!(Venue::RaydiumAmm.to_borsh_bytes(), vec![0]);
+         assert_eq!(
+-            Venue::TemplateVenue {
++            Venue::LeanAmmV2 {
+                 zero_for_one: false,
++                minimum_out: 257,
+             }
+             .to_borsh_bytes(),
+-            vec![1, 0]
++            vec![1, 0, 1, 1, 0, 0, 0, 0, 0, 0]
+         );
+         assert_eq!(
+-            Venue::TemplateVenue { zero_for_one: true }.to_borsh_bytes(),
+-            vec![1, 1]
++            Venue::LeanAmmV2 {
++                zero_for_one: true,
++                minimum_out: 513
++            }
++            .to_borsh_bytes(),
++            vec![1, 1, 1, 2, 0, 0, 0, 0, 0, 0]
+         );
+     }
+ }
+diff --git a/src/trading_venue/protocol.rs b/src/trading_venue/protocol.rs
+index f69bb5f..633c667 100644
+--- a/src/trading_venue/protocol.rs
++++ b/src/trading_venue/protocol.rs
+@@ -12,17 +12,10 @@ use std::fmt::Display;
+ /// Every AMM or custom pool that integrates with Titan must choose one of these
+ /// variants (or add their own) so the router and UI can correctly identify and
+ /// categorize the venue.
+-///
+-/// `YourPoolProtocol` is provided as a template for new integrators.
+-///
+-/// Protocols included here:
+-/// - `YourPoolProtocol`: Example/custom protocol placeholder.
+-/// - `RaydiumAMM`: Raydium’s constant-product AMM on Solana.
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+ pub enum PoolProtocol {
+-    /// Example/custom protocol — integrators should rename or replace this
+-    /// with their own protocol name.
+-    YourPoolProtocol,
++    /// Lean AMM v2 constant product with virtual reserves.
++    LeanAmmV2,
+
+     /// Raydium’s AMM (x*y=k) pools on Solana.
+     RaydiumAMM,
+@@ -44,7 +37,7 @@ impl From<PoolProtocol> for String {
+     /// exposes protocol metadata via API.
+     fn from(protocol: PoolProtocol) -> Self {
+         match protocol {
+-            PoolProtocol::YourPoolProtocol => "YourPoolProtocol".to_string(),
++            PoolProtocol::LeanAmmV2 => "Lean AMM v2".to_string(),
+             PoolProtocol::RaydiumAMM => "RaydiumAMM".to_string(),
+         }
+     }
+diff --git a/tests/your_venue.rs b/tests/your_venue.rs
+index 6293fcc..02ba278 100644
+--- a/tests/your_venue.rs
++++ b/tests/your_venue.rs
+@@ -1,10 +1,4 @@
+-//! Your venue's test suite — the same shared assertions the example passes, run
+-//! against `YourVenue`. On a fresh template these are red (the `YourVenue`
+-//! methods are `todo!()`); implement `src/your_venue/mod.rs` and fill in the
+-//! config below to turn them green.
+-//!
+-//! Like the example suite, the tests SKIP when `SOLANA_RPC_URL` (and, for the
+-//! simulations, dumped program binaries) are absent.
++//! Run the unmodified Titan checks against a Lean AMM v2 mainnet pool.
+
+ mod common;
+
+@@ -20,14 +14,14 @@ use titan_integration_template::your_venue::YourVenue;
+ static A: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+ fn pool() -> Pubkey {
+-    // FILL_IN: a real pool/market account for your venue to quote.
+-    todo!("set tests/your_venue.rs pool to a real pool or market account")
++    std::env::var("LEAN_TEST_POOL")
++        .unwrap_or_else(|_| "5CANgpGV7RjsK9SfdyLBJWL8SGpHSt4GBd1DW15xFxof".into())
++        .parse()
++        .expect("test pool address")
+ }
+
+ fn programs() -> Vec<Pubkey> {
+-    // FILL_IN: your program plus any runtime-dependency programs the swap CPI
+-    // touches. Dump each to programs/<id>.so via `make dump-programs`.
+-    todo!("set tests/your_venue.rs programs to your venue program dependencies")
++    vec![titan_integration_template::your_venue::PROGRAM]
+ }
+
+ fn config() -> SuiteConfig {
