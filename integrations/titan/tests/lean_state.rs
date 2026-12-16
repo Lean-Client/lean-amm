@@ -241,17 +241,146 @@ async fn rejects_invalid_identity_and_unsupported_token_extensions() {
     assert!(YourVenue::from_account(&good.keys[1], &good.accounts[0]).is_err());
     let venue = good.venue().await;
     assert!(venue.get_token_info()[1].is_token_2022);
-    // Add a TLV after the supported metadata. Fees, permanent delegates,
-    // transfer hooks and unknown extensions must each disable routing.
-    for (kind, len) in [(1u16, 108u16), (12, 32), (14, 64), (4095, 1)] {
+    // Fee and hook mints require matching vault extensions. A malformed
+    // delegate or an unknown extension also invalidates the refreshed state.
+    for (kind, len) in [(1, 108), (12, 31), (14, 64), (4095, 1)] {
         let mut bad = good.clone();
-        let data = &mut bad.accounts[2].data;
-        data.extend(kind.to_le_bytes());
-        data.extend(len.to_le_bytes());
-        data.resize(data.len() + usize::from(len), 0);
+        append_extension(&mut bad.accounts[2], kind, &vec![0; len]);
         let mut refreshed = venue.clone();
         assert!(refreshed.update_state(&bad).await.is_err());
         assert!(!refreshed.initialized());
+    }
+}
+
+// The DYNAMIC snapshot already has extended Token-2022 mint and vault B
+// accounts. Append synthetic records only to the in-memory copies.
+fn append_extension(account: &mut Account, kind: u16, body: &[u8]) {
+    account.data.extend(kind.to_le_bytes());
+    account
+        .data
+        .extend(u16::try_from(body.len()).unwrap().to_le_bytes());
+    account.data.extend_from_slice(body);
+}
+
+fn fee_schedule(epoch: u64) -> [u8; 108] {
+    // The two optional authorities and mint-wide withheld amount are zero.
+    let mut body = [0; 108];
+    body[72..80].copy_from_slice(&epoch.to_le_bytes());
+    body[80..88].copy_from_slice(&100_000_000u64.to_le_bytes());
+    body[88..90].copy_from_slice(&100u16.to_le_bytes());
+    body[90..98].copy_from_slice(&(epoch + 1).to_le_bytes());
+    body[98..106].copy_from_slice(&1234u64.to_le_bytes());
+    body[106..108].copy_from_slice(&250u16.to_le_bytes());
+    body
+}
+
+#[tokio::test]
+async fn delegate_is_visible_and_disabled_hook_needs_no_extra_accounts() {
+    let mut cache = Cache::load(DYNAMIC);
+    let mut venue = cache.venue().await;
+    let user = Pubkey::new_unique();
+    let request = cache.request(1, 10_000_000);
+    let original = venue
+        .generate_swap_instruction(request.clone(), user)
+        .unwrap();
+    let delegate = Pubkey::new_unique();
+    let mut disabled = [0; 64];
+    // The authority exists, but the transfer-hook program is unset.
+    disabled[..32].copy_from_slice(Pubkey::new_unique().as_ref());
+    append_extension(&mut cache.accounts[2], 12, delegate.as_ref());
+    append_extension(&mut cache.accounts[2], 14, &disabled);
+    append_extension(&mut cache.accounts[4], 15, &[0]);
+    venue.update_state(&cache).await.unwrap();
+    assert_eq!(
+        venue.permanent_delegate(cache.keys[2]).unwrap(),
+        Some(delegate)
+    );
+    assert_eq!(venue.permanent_delegate(cache.keys[1]).unwrap(), None);
+    assert!(venue.permanent_delegate(Pubkey::new_unique()).is_err());
+    assert_eq!(venue.get_required_pubkeys_for_update().unwrap(), cache.keys);
+    assert_eq!(
+        venue.generate_swap_instruction(request, user).unwrap(),
+        original
+    );
+
+    // A vault claiming an in-progress transfer cannot provide a clean snapshot.
+    *cache.accounts[4].data.last_mut().unwrap() = 1;
+    assert!(venue.update_state(&cache).await.is_err());
+    assert!(venue.permanent_delegate(cache.keys[2]).is_err());
+}
+
+#[tokio::test]
+async fn epoch_refresh_charges_each_actual_transfer_once_in_both_directions() {
+    let mut cache = Cache::load(DYNAMIC);
+    let ordinary = cache.venue().await;
+    let epoch = u64::from_le_bytes(cache.accounts[5].data[16..24].try_into().unwrap());
+    append_extension(&mut cache.accounts[2], 1, &fee_schedule(epoch));
+    append_extension(&mut cache.accounts[4], 2, &47u64.to_le_bytes());
+    let mut venue = ordinary.clone();
+    for (now, bps, cap) in [(epoch, 100u16, 100_000_000u64), (epoch + 1, 250, 1234)] {
+        cache.accounts[5].data[16..24].copy_from_slice(&now.to_le_bytes());
+        venue.update_state(&cache).await.unwrap();
+        let info = venue.get_token_info();
+        assert_eq!(info[0].transfer_fee, None);
+        assert_eq!(info[1].transfer_fee, Some(bps));
+        assert_eq!(info[1].maximum_fee, Some(cap));
+        let net = |gross: u64| gross - (gross * u64::from(bps)).div_ceil(10_000).min(cap);
+
+        // A -> B: the vault sends B to the destination. A custody route
+        // also transfers the resulting balance from the router to the user.
+        let buy = cache.request(0, 1_000_000);
+        let gross = ordinary.quote(buy.clone()).unwrap().expected_output;
+        assert_eq!(
+            venue.quote(buy.clone()).unwrap().expected_output,
+            net(gross)
+        );
+        let route = venue.custody_quote(&buy).unwrap();
+        assert_eq!(route.leg_in, buy.amount);
+        assert_eq!(route.wallet_out, net(net(gross)));
+
+        // B -> A: first charge the wallet-to-router transfer if applicable,
+        // then quote the amount actually credited to the AMM vault.
+        let sell = cache.request(1, 10_000_001);
+        let curve = |n| ordinary.quote(cache.request(1, n)).unwrap().expected_output;
+        assert_eq!(
+            venue.quote(sell.clone()).unwrap().expected_output,
+            curve(net(sell.amount))
+        );
+        let route = venue.custody_quote(&sell).unwrap();
+        assert_eq!(route.leg_in, net(sell.amount));
+        assert_eq!(route.wallet_out, curve(net(net(sell.amount))));
+    }
+}
+
+#[tokio::test]
+async fn rejects_invalid_fee_schedules_and_inconsistent_vault_records() {
+    let good = Cache::load(DYNAMIC);
+    let mut venue = good.venue().await;
+    let supply = u64::from_le_bytes(good.accounts[2].data[36..44].try_into().unwrap());
+    let balance = u64::from_le_bytes(good.accounts[4].data[64..72].try_into().unwrap());
+    let invalid = |field: usize, bytes: &[u8]| {
+        let mut body = fee_schedule(1000);
+        body[field..field + bytes.len()].copy_from_slice(bytes);
+        body
+    };
+    for (schedule, withheld) in [
+        (invalid(88, &10_001u16.to_le_bytes()), 0),
+        (invalid(106, &10_001u16.to_le_bytes()), 0),
+        (invalid(90, &999u64.to_le_bytes()), 0),
+        (fee_schedule(1000), supply - balance + 1),
+        (fee_schedule(1000), u64::MAX),
+    ] {
+        let mut bad = good.clone();
+        append_extension(&mut bad.accounts[2], 1, &schedule);
+        append_extension(&mut bad.accounts[4], 2, &withheld.to_le_bytes());
+        assert!(venue.update_state(&bad).await.is_err());
+        assert!(!venue.initialized());
+        assert!(venue.custody_quote(&bad.request(1, 10_000_001)).is_err());
+    }
+    for (kind, size) in [(2, 8), (15, 1)] {
+        let mut bad = good.clone();
+        append_extension(&mut bad.accounts[4], kind, &vec![0; size]);
+        assert!(venue.update_state(&bad).await.is_err());
     }
 }
 

@@ -1,5 +1,18 @@
+diff --git a/program-template/programs/titan-v3-venue-template/Cargo.toml b/program-template/programs/titan-v3-venue-template/Cargo.toml
+index 4409d2e..312ca9f 100644
+--- a/program-template/programs/titan-v3-venue-template/Cargo.toml
++++ b/program-template/programs/titan-v3-venue-template/Cargo.toml
+@@ -28,6 +28,8 @@ anchor-lang = "1.2.2"
+ anchor-spl = "1.2.2"
+
+ [dev-dependencies]
++async-trait = "0.1"
++serde_json = "1"
+ borsh = "1.5.7"
+ env_logger = "0.11.3"
+ litesvm = "0.18.3"
 diff --git a/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs b/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
-index d77a204..972b92d 100644
+index d77a204..bec6bae 100644
 --- a/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
 +++ b/program-template/programs/titan-v3-venue-template/src/instructions/swap_route_v3.rs
 @@ -7,7 +7,7 @@ use anchor_spl::token_2022::{close_account, CloseAccount, ID as TOKEN_PROGRAM_20
@@ -11,9 +24,34 @@ index d77a204..972b92d 100644
  use crate::state::{SwapSpecInputV2, TitanPda, Venue, MAX_MINTS, MAX_SWAPS};
 
  #[derive(Accounts)]
-@@ -344,12 +344,10 @@ fn perform_cpi_swap<'info>(
+@@ -76,6 +76,22 @@ impl SwapRouteV3<'_> {
+             );
+         }
+
++        if swaps
++            .iter()
++            .any(|s| matches!(s.venue, Venue::LeanAmmV2Extended { .. }))
++        {
++            require!(
++                swaps.len() == 1 && mints == 2 && ctx.accounts.token_ledger.is_none(),
++                TemplateError::InvalidSwapInput
++            );
++            return crate::instructions::venues::extended::execute(
++                ctx.accounts,
++                ctx.remaining_accounts,
++                amount,
++                &swaps[0],
++            );
++        }
++
+         let ledger_amount = read_token_ledger(
+             ctx.accounts.token_ledger.as_deref(),
+             &ctx.accounts.input_token_account.to_account_info(),
+@@ -343,13 +359,12 @@ fn perform_cpi_swap<'info>(
+     signer_seeds: &[&[&[u8]]],
  ) -> Result<()> {
      let instructions = match swap.venue {
++        Venue::LeanAmmV2Extended { .. } => return err!(TemplateError::InvalidSwapInput),
          Venue::RaydiumAmm => raydium_amm::swap_base_in_v2(amount, account_metas)?,
 -        // FILL_IN: add your venue dispatch arm here.
 -        Venue::TemplateVenue { zero_for_one } => {
@@ -29,10 +67,11 @@ index d77a204..972b92d 100644
 
      for instruction in instructions.iter() {
 diff --git a/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs b/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
-index f436941..9e624cb 100644
+index f436941..4635999 100644
 --- a/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
 +++ b/program-template/programs/titan-v3-venue-template/src/instructions/venues/mod.rs
-@@ -1,8 +1,2 @@
+@@ -1,8 +1,3 @@
++pub mod extended;
 +pub mod lean_amm_v2;
  pub mod raydium_amm;
 -// FILL_IN: add `pub mod your_venue;` here.
@@ -76,10 +115,10 @@ index 01642e9..0000000
 -    todo!("replace template swap serialization with your venue's instruction layout")
 -}
 diff --git a/program-template/programs/titan-v3-venue-template/src/state.rs b/program-template/programs/titan-v3-venue-template/src/state.rs
-index 1b9b31e..c9a74af 100644
+index 1b9b31e..4e8b7c3 100644
 --- a/program-template/programs/titan-v3-venue-template/src/state.rs
 +++ b/program-template/programs/titan-v3-venue-template/src/state.rs
-@@ -6,9 +6,10 @@ pub const MAX_MINTS: usize = 12;
+@@ -6,9 +6,16 @@ pub const MAX_MINTS: usize = 12;
  #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Copy, Eq, Debug)]
  pub enum Venue {
      RaydiumAmm,
@@ -90,14 +129,20 @@ index 1b9b31e..c9a74af 100644
 +        zero_for_one: bool,
 +        minimum_out: u64,
 +    },
++    LeanAmmV2Extended {
++        zero_for_one: bool,
++        minimum_out: u64,
++        wallet_minimum: u64,
++        hook_counts: [u8; 4],
++    },
  }
 
  #[derive(AnchorSerialize, AnchorDeserialize, Clone, PartialEq, Copy, Eq, Debug)]
 diff --git a/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs b/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
-index 7cbf0d8..c753e01 100644
+index 7cbf0d8..fd1b7fc 100644
 --- a/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
 +++ b/program-template/programs/titan-v3-venue-template/tests/venue_parity.rs
-@@ -5,7 +5,11 @@
+@@ -5,24 +5,50 @@
  //! When you add your venue variant, add it to both enums in the same position
  //! and to the `cases` list below.
 
@@ -109,8 +154,22 @@ index 7cbf0d8..c753e01 100644
  use titan_v3_venue_template::state::Venue as ProgramVenue;
 
  #[test]
-@@ -13,16 +17,24 @@ fn venue_enum_matches_route_builder() {
+ fn venue_enum_matches_route_builder() {
      let cases = [
++        (
++            ProgramVenue::LeanAmmV2Extended {
++                zero_for_one: true,
++                minimum_out: 900,
++                wallet_minimum: 891,
++                hook_counts: [2, 3, 4, 5],
++            },
++            RouteBuilderVenue::LeanAmmV2Extended {
++                zero_for_one: true,
++                minimum_out: 900,
++                wallet_minimum: 891,
++                hook_counts: [2, 3, 4, 5],
++            },
++        ),
          (ProgramVenue::RaydiumAmm, RouteBuilderVenue::RaydiumAmm),
          (
 -            ProgramVenue::TemplateVenue {
@@ -138,7 +197,7 @@ index 7cbf0d8..c753e01 100644
          ),
      ];
 
-@@ -36,3 +48,57 @@ fn venue_enum_matches_route_builder() {
+@@ -36,3 +62,57 @@ fn venue_enum_matches_route_builder() {
          );
      }
  }
@@ -197,10 +256,10 @@ index 7cbf0d8..c753e01 100644
 +    }
 +}
 diff --git a/src/swap_route/mod.rs b/src/swap_route/mod.rs
-index 13bba8c..efb222e 100644
+index 13bba8c..078c32b 100644
 --- a/src/swap_route/mod.rs
 +++ b/src/swap_route/mod.rs
-@@ -49,15 +49,10 @@ pub const ROUTE_WEIGHT_ALL: u32 = 1_000_000_000;
+@@ -49,15 +49,16 @@ pub const ROUTE_WEIGHT_ALL: u32 = 1_000_000_000;
  #[derive(BorshSerialize, BorshDeserialize, Clone, Copy, PartialEq, Eq, Debug)]
  pub enum Venue {
      RaydiumAmm,
@@ -217,10 +276,16 @@ index 13bba8c..efb222e 100644
 +        zero_for_one: bool,
 +        minimum_out: u64,
 +    },
++    LeanAmmV2Extended {
++        zero_for_one: bool,
++        minimum_out: u64,
++        wallet_minimum: u64,
++        hook_counts: [u8; 4],
++    },
  }
 
  impl Venue {
-@@ -96,10 +91,27 @@ pub fn protocol_to_venue(
+@@ -96,10 +97,37 @@ pub fn protocol_to_venue(
  ) -> Result<Venue, TradingVenueError> {
      match venue.protocol() {
          PoolProtocol::RaydiumAMM => Ok(Venue::RaydiumAmm),
@@ -232,6 +297,16 @@ index 13bba8c..efb222e 100644
 +            let [a, b] = venue.get_token_info() else {
 +                return Err(TradingVenueError::NotInitialized(venue.market_id().into()));
 +            };
++            // The generic builder does not know the wallet accounts for
++            // custody transfers. It must not omit hook metas or transfer taxes.
++            if a.transfer_fee.is_some()
++                || b.transfer_fee.is_some()
++                || venue.program_dependencies().len() > 1
++            {
++                return Err(TradingVenueError::UnsupportedVenue(
++                    "use Lean custody_route for transfer fees and hooks".into(),
++                ));
++            }
 +            let pair = [request.input_mint, request.output_mint];
 +            if request.swap_type != crate::trading_venue::SwapType::ExactIn {
 +                return Err(TradingVenueError::ExactOutNotSupported);
@@ -252,7 +327,7 @@ index 13bba8c..efb222e 100644
          }
      }
  }
-@@ -343,15 +355,20 @@ mod tests {
+@@ -343,15 +371,20 @@ mod tests {
      fn venue_borsh_bytes_are_stable() {
          assert_eq!(Venue::RaydiumAmm.to_borsh_bytes(), vec![0]);
          assert_eq!(

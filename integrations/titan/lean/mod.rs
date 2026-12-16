@@ -1,6 +1,13 @@
 //! Lean AMM v2 venue for Titan Argos. A refresh replaces the entire snapshot.
 //! No I/O, state mutation, allocation or floating-point amounts in quote().
 mod creation;
+mod custody;
+mod fees;
+mod hooks;
+pub use custody::CustodyQuote;
+use fees::Fee;
+use hooks::Hook;
+use state::Extensions;
 mod math;
 mod state;
 pub use creation::parse_pool_creations;
@@ -24,6 +31,9 @@ pub const PROGRAM: Pubkey = Pubkey::from_str_const("E7t84KhzNoYonT5UmzYKPVvW3WJK
 #[derive(Clone)]
 struct Snapshot {
     pool: Pool,
+    extensions: [Extensions; 2],
+    fees: [Fee; 2],
+    hooks: [Option<Hook>; 2],
     tokens: [TokenInfo; 2],
     slot: u64,
     seconds: u64,
@@ -47,7 +57,7 @@ impl FromAccount for YourVenue {
 }
 
 /// Native opcode, direction byte, little-endian debit and net minimum,
-/// followed by zero extra transfer-hook accounts for each leg.
+/// followed by hook counts, set by the wallet-specific instruction builder.
 pub fn swap_data(zero_for_one: bool, amount: u64, minimum_out: u64) -> [u8; 20] {
     let mut data = [0; 20];
     data[0] = 3;
@@ -69,6 +79,41 @@ impl YourVenue {
             return Err(Error::ExactOutNotSupported);
         }
         self.keys.direction(q.input_mint, q.output_mint)
+    }
+
+    /// Mint-level authorities remain a separate listing-policy decision.
+    pub fn permanent_delegate(&self, mint: Pubkey) -> Result<Option<Pubkey>> {
+        let i = self
+            .keys
+            .mints
+            .iter()
+            .position(|m| *m == mint)
+            .ok_or(Error::InvalidMint(mint.into()))?;
+        Ok(self.current()?.extensions[i].delegate)
+    }
+
+    pub fn transfer_hook(&self, mint: Pubkey) -> Result<Option<Pubkey>> {
+        let i = self
+            .keys
+            .mints
+            .iter()
+            .position(|m| *m == mint)
+            .ok_or(Error::InvalidMint(mint.into()))?;
+        Ok(self.current()?.extensions[i].hook)
+    }
+
+    fn hook_accounts(
+        &self,
+        side: usize,
+        from: Pubkey,
+        to: Pubkey,
+        authority: Pubkey,
+        forbidden: &[Pubkey],
+    ) -> Result<Vec<AccountMeta>> {
+        match &self.current()?.hooks[side] {
+            None => Ok(Vec::new()),
+            Some(hook) => hook.resolve(from, to, authority, forbidden),
+        }
     }
 
     /// Native swap with a caller-approved floor. This venue assumes existing ATAs.
@@ -118,10 +163,17 @@ impl YourVenue {
             });
         }
         accounts.extend(programs.map(|key| AccountMeta::new_readonly(key, false)));
+        let mut data = swap_data(dir == 0, request.amount, minimum_out);
+        let input = self.hook_accounts(dir, keys[7], keys[5], user, &keys)?;
+        let output = self.hook_accounts(out, keys[6], keys[8], k.auth, &keys)?;
+        data[18] = input.len() as u8;
+        data[19] = output.len() as u8;
+        accounts.extend(input);
+        accounts.extend(output);
         Ok(Instruction {
             program_id: PROGRAM,
             accounts,
-            data: swap_data(dir == 0, request.amount, minimum_out).to_vec(),
+            data: data.to_vec(),
         })
     }
 }
@@ -136,7 +188,17 @@ impl TradingVenue for YourVenue {
     }
     fn program_dependencies(&self) -> Vec<Pubkey> {
         // The template VM already supplies both SPL token programs.
-        vec![PROGRAM]
+        let mut deps = vec![PROGRAM];
+        if let Some(state) = &self.snapshot {
+            for ext in state.extensions {
+                if let Some(program) = ext.hook
+                    && !deps.contains(&program)
+                {
+                    deps.push(program);
+                }
+            }
+        }
+        deps
     }
     fn market_id(&self) -> Pubkey {
         self.keys.pool
@@ -153,14 +215,22 @@ impl TradingVenue for YourVenue {
 
     fn get_required_pubkeys_for_update(&self) -> Result<Vec<Pubkey>> {
         let k = self.keys;
-        Ok(vec![
+        let mut keys = vec![
             k.pool,
             k.mints[0],
             k.mints[1],
             k.vaults[0],
             k.vaults[1],
             clock::ID,
-        ])
+        ];
+        if let Some(state) = &self.snapshot {
+            for (mint, ext) in k.mints.into_iter().zip(state.extensions) {
+                if let Some(program) = ext.hook {
+                    keys.extend([program, hooks::list_address(mint, program)]);
+                }
+            }
+        }
+        Ok(keys)
     }
 
     async fn update_state(&mut self, cache: &dyn AccountsCache) -> Result<()> {
@@ -179,7 +249,7 @@ impl TradingVenue for YourVenue {
         else {
             return Err(Error::MissingState(self.keys.pool.into()));
         };
-        let pool = Pool::load(self.keys, account, [ma, mb], [va, vb])?;
+        let (pool, extensions) = Pool::load(self.keys, account, [ma, mb], [va, vb])?;
         if clock.executable || clock.owner != solana_sdk_ids::sysvar::ID || clock.data.len() != 40 {
             return Err(Error::DeserializationFailed(clock::ID.into()));
         }
@@ -192,11 +262,36 @@ impl TradingVenue for YourVenue {
             TokenInfo::new(&self.keys.mints[0], ma, bank.epoch)?,
             TokenInfo::new(&self.keys.mints[1], mb, bank.epoch)?,
         ];
+        let mut hook_state = [None, None];
+        for (i, ext) in extensions.iter().enumerate() {
+            if tokens[i].transfer_fee.is_some() != ext.has_fee
+                || tokens[i].maximum_fee.is_some() != ext.has_fee
+            {
+                return Err(Error::InvalidMint(self.keys.mints[i].into()));
+            }
+            if let Some(program) = ext.hook {
+                let mint = self.keys.mints[i];
+                let list = hooks::list_address(mint, program);
+                let extra = cache.get_accounts(&[program, list]).await?;
+                let [Some(executable), Some(descriptors)] = extra.as_slice() else {
+                    return Err(Error::MissingState(list.into()));
+                };
+                hook_state[i] = Some(Hook::load(mint, program, executable, descriptors)?);
+            }
+        }
+        let fees = tokens.map(|token| Fee {
+            bps: token.transfer_fee.unwrap_or_default(),
+            cap: token.maximum_fee.unwrap_or_default(),
+        });
         let seconds = bank.unix_timestamp as u64;
-        let bounds =
-            std::array::from_fn(|i| pool.curve.routing_bounds(i, bank.slot, seconds, pool.time));
+        let bounds = std::array::from_fn(|i| {
+            fees::bounds(&pool, fees, i, bank.slot, seconds, extensions[i].withheld)
+        });
         self.snapshot = Some(Snapshot {
             pool,
+            extensions,
+            fees,
+            hooks: hook_state,
             tokens,
             slot: bank.slot,
             seconds,
@@ -227,8 +322,12 @@ impl TradingVenue for YourVenue {
     fn quote(&self, request: QuoteRequest) -> Result<QuoteResult> {
         let dir = self.direction(&request)?;
         let s = self.current()?;
-        let (expected_output, price) = math::quote(&s.pool, dir, request.amount, s.slot, s.seconds)
-            .ok_or(Error::NoQuotableValue(self.keys.pool.into()))?;
+        if request.amount > u64::MAX - s.pool.curve.balance[dir] - s.extensions[dir].withheld {
+            return Err(Error::NoQuotableValue(self.keys.pool.into()));
+        }
+        let (expected_output, price) =
+            fees::quote(&s.pool, s.fees, dir, request.amount, s.slot, s.seconds)
+                .ok_or(Error::NoQuotableValue(self.keys.pool.into()))?;
         Ok(QuoteResult {
             input_mint: request.input_mint,
             output_mint: request.output_mint,

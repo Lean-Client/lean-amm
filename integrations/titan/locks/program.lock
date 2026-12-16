@@ -7907,10 +7907,12 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "anchor-spl",
+ "async-trait",
  "borsh",
  "env_logger",
  "litesvm",
  "log",
+ "serde_json",
  "solana-account",
  "solana-client",
  "solana-compute-budget",

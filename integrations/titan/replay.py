@@ -110,6 +110,9 @@ def main():
     router = root / "program-template/target/deploy/titan_v3_venue_template.so"
     if not router.is_file():
         raise SystemExit("Build the template SBF program first.")
+    hook = router.with_name("lean_test_hook.so")
+    if not hook.is_file() or hook.stat().st_mtime < (root / "test-hook/src/lib.rs").stat().st_mtime:
+        raise SystemExit("Build the local transfer-hook fixture first.")
     env = dict(os.environ, SCORECARD_SECTION="venue", RUST_TEST_THREADS="1",
                RUST_LOG="your_venue=info,your_venue_route=info", NO_PROXY="127.0.0.1")
     env.pop("SOLANA_RPC_URL", None)
@@ -118,6 +121,7 @@ def main():
     check(root, ["--release", "--lib", "--test", "scorecard", "--test", "lean_state",
                  "--test", "your_venue_creation"], env)
     check(root, program + ["--lib", "--test", "venue_parity"], env)
+    check(root, program + ["--test", "extended_route"], env)
     files = sorted(FIXTURES.glob("*.json"))
     if len(files) != 4:
         raise SystemExit("Expected four snapshots")

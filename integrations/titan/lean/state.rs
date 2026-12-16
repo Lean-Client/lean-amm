@@ -1,5 +1,5 @@
-//! Validated, fixed-size pool state. This adapter permits only ordinary
-//! transfers, including Token-2022 mints with passive metadata.
+//! Decode a bounded set of Token-2022 layouts. Account extensions must
+//! match their mint and a vault must never be mid-transfer on refresh.
 use super::{PROGRAM, math::Curve};
 use crate::trading_venue::error::TradingVenueError as Error;
 use solana_account::{Account, ReadableAccount};
@@ -80,11 +80,21 @@ impl PoolKeys {
     }
 }
 
-fn token_layout(d: &[u8], program: Pubkey, mint: bool) -> Result<()> {
+#[derive(Default, Clone, Copy)]
+pub(super) struct Extensions {
+    pub has_fee: bool,
+    pub hook: Option<Pubkey>,
+    pub delegate: Option<Pubkey>,
+    pub withheld: u64,
+    has_hook_extension: bool,
+}
+
+fn token_layout(d: &[u8], program: Pubkey, mint: bool) -> Result<Extensions> {
+    let mut ext = Extensions::default();
     ensure(program == SPL || program == EXT, "unknown token program")?;
     let base = if mint { 82 } else { 165 };
     if d.len() == base {
-        return Ok(());
+        return Ok(ext);
     }
     ensure(
         program == EXT
@@ -103,9 +113,32 @@ fn token_layout(d: &[u8], program: Pubkey, mint: bool) -> Result<()> {
         let kind = u16le(rest, 0);
         let len = u16le(rest, 2) as usize;
         ensure(len <= rest.len() - 4, "truncated extension")?;
-        // MetadataPointer, TokenMetadata and ImmutableOwner only. Reject
-        // transfer fees, hooks, permanent delegates and unknown extensions.
+        let body = &rest[4..4 + len];
         match (mint, kind, len) {
+            (true, 1, 108) => {
+                // Both fee records must be valid, including a scheduled change.
+                ensure(
+                    u16le(body, 88) <= 10_000
+                        && u16le(body, 106) <= 10_000
+                        && u64le(body, 72) <= u64le(body, 90),
+                    "invalid transfer fee",
+                )?;
+                ext.has_fee = true;
+            }
+            (false, 2, 8) => {
+                ext.has_fee = true;
+                ext.withheld = u64le(body, 0);
+            }
+            (true, 12, 32) => {
+                let delegate = key(body, 0);
+                ext.delegate = (delegate != Pubkey::default()).then_some(delegate);
+            }
+            (true, 14, 64) => {
+                ext.has_hook_extension = true;
+                let program = key(body, 32);
+                ext.hook = (program != Pubkey::default()).then_some(program);
+            }
+            (false, 15, 1) if body[0] == 0 => ext.has_hook_extension = true,
             (true, 18, 64) | (true, 19, 80..) | (false, 7, 0) => {}
             _ => return Err(Error::InvalidMint("unsupported token extension".into())),
         }
@@ -113,7 +146,7 @@ fn token_layout(d: &[u8], program: Pubkey, mint: bool) -> Result<()> {
         seen |= 1u32 << kind;
         rest = &rest[4 + len..];
     }
-    Ok(())
+    Ok(ext)
 }
 
 #[derive(Clone, Copy)]
@@ -127,7 +160,7 @@ impl Pool {
         account: &Account,
         mints: [&Account; 2],
         vaults: [&Account; 2],
-    ) -> Result<Self> {
+    ) -> Result<(Self, [Extensions; 2])> {
         ensure(
             PoolKeys::read(keys.pool, account)? == keys,
             "changed pool identities",
@@ -171,10 +204,11 @@ impl Pool {
                 "invalid dynamic parameters",
             )?;
         }
+        let mut extensions = [Extensions::default(); 2];
         for (i, mint) in mints.into_iter().enumerate() {
             let program = mint.owner();
             let m = mint.data();
-            token_layout(m, *program, true)?;
+            let mut mint_ext = token_layout(m, *program, true)?;
             ensure(
                 !mint.executable()
                     && m[45] == 1
@@ -188,7 +222,14 @@ impl Pool {
             }
             let vault = vaults[i];
             let v = vault.data();
-            token_layout(v, *program, false)?;
+            let vault_ext = token_layout(v, *program, false)?;
+            ensure(
+                mint_ext.has_fee == vault_ext.has_fee
+                    && mint_ext.has_hook_extension == vault_ext.has_hook_extension,
+                "mint and vault extensions disagree",
+            )?;
+            mint_ext.withheld = vault_ext.withheld;
+            extensions[i] = mint_ext;
             ensure(
                 !vault.executable()
                     && vault.owner() == program
@@ -204,11 +245,20 @@ impl Pool {
                 + u64le(d, 256 + 8 * i) as u128
                 + u64le(d, 272 + 8 * i) as u128;
             ensure(balance as u128 >= required, "vault shortfall")?;
+            ensure(
+                balance
+                    .checked_add(vault_ext.withheld)
+                    .is_some_and(|total| !mint_ext.has_fee || total <= u64le(m, 36)),
+                "invalid withheld fees",
+            )?;
             curve.balance[i] = balance;
         }
-        Ok(Self {
-            curve,
-            time: d[13] == 1,
-        })
+        Ok((
+            Self {
+                curve,
+                time: d[13] == 1,
+            },
+            extensions,
+        ))
     }
 }

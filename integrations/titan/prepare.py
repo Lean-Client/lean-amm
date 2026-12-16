@@ -33,8 +33,14 @@ def main():
         shutil.copyfile(source, dest / "src/your_venue" / source.name)
     for source in (HERE / "tests").glob("*.rs"):
         shutil.copyfile(source, dest / "tests" / source.name)
-    shutil.copy(HERE / "program/lean_amm_v2.rs", program / "src/instructions/venues")
-    shutil.copy(HERE / "program/your_venue_route.rs", program / "tests")
+    for name in ("lean_amm_v2.rs", "extended.rs"):
+        shutil.copy(HERE / "program" / name, program / "src/instructions/venues")
+    for name in ("your_venue_route.rs", "extended_route.rs"):
+        shutil.copy(HERE / "program" / name, program / "tests")
+    for name in ("Cargo.toml", "Cargo.lock", "src/lib.rs"):
+        target = dest / "test-hook" / name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(HERE / "test-hook" / name, target)
     shutil.copyfile(HERE / "locks/Cargo.lock", dest / "Cargo.lock")
     shutil.copyfile(HERE / "locks/program.lock", dest / "program-template/Cargo.lock")
     (dest / "tests/fixtures").mkdir(exist_ok=True)

@@ -13,7 +13,27 @@ This is a venue adapter for [Titan's DEX integration process](https://titan-exch
 | Route construction | [Protocol mapping, route fields and enum parity tests](wiring.patch) |
 | On-chain call | [Lean swap CPI](program/lean_amm_v2.rs) and [router simulation](program/your_venue_route.rs) |
 
-The adapter targets Lean AMM **v2**. The first release accepts classic SPL Token and Token-2022 with ordinary transfers. Allowed extensions are MetadataPointer and TokenMetadata on mints and ImmutableOwner on token accounts. The loader rejects transfer fees, transfer hooks, permanent delegates and unrecognized extensions. Creators can still use those features on Lean. Those pools need separate routing support. Mint and freeze authorities may exist, so apply the router's own asset policy.
+## Token-2022 routes
+
+Lean v2 supports both classic SPL Token and Token-2022. A direct swap crosses two token transfers. The Titan template also moves funds into and out of its custody accounts. Each of those four transfers can charge a separate fee and invoke a hook with different accounts.
+
+| Feature | Handling |
+| --- | --- |
+| [Transfer fees](lean/fees.rs) | Apply SPL ceiling, cap and epoch rules to each actual transfer. Use the amount credited to a vault or custody account. Keep withheld fees separate from spendable balances. |
+| [Transfer hooks](lean/hooks.rs) | Read the executable and its validation PDA. Resolve a canonical Execute list for each transfer. Support up to six read-only descriptors plus the program and list. Descriptors may use literal keys or hook-local PDAs with constant and prior-account seeds. |
+| Permanent delegate | Expose the authority via `permanent_delegate(mint)`. [A permanent delegate can transfer or burn holder balances](https://solana.com/docs/tokens/extensions/permanent-delegate). Show that authority before a swap and apply the router's asset policy. |
+| Ordinary extensions | Support MetadataPointer, TokenMetadata and ImmutableOwner. Mint and freeze authorities may also exist. |
+
+**Hook limits.** A hook can veto a transfer. Quotes are conditional on execution. Reject unknown extensions, missing or malformed hook data, signers, writable extras, aliases with core accounts, external program derivations and seeds derived from instruction or account data. Check both mints' `transfer_hook(mint)`, monitor mutable authorities, re-resolve accounts after updates and simulate the final transaction for the actual wallet before signing. Check transaction size and compute requirements with the selected accounts.
+
+### Choose the builder
+
+1. For a direct Lean swap, `quote` takes the source debit and reports the net destination credit. `swap_with_minimum` takes a positive approved minimum and includes the resolved hook accounts.
+2. For Titan, check `requires_custody_route()` after updating the venue. When false, the standard template `build_swap_leg` is available. When true, use [the wallet-aware builder](lean/custody.rs). The ordinary builder refuses these mints to avoid incomplete transactions.
+3. Compare complete routes with `custody_quote(&request)?.wallet_out`. The request amount is the wallet debit. `leg_in` and `leg_out` are the router's debit to Lean and the net credit from Lean. No downstream code should charge these transfers again.
+4. Pass `custody_route(&request, user, titan_pda)` to the route encoder with the **original** wallet input. See `template_instruction` for a full unsigned example targeting the local test router. [Extended settlement](program/extended.rs) measures actual balances, checks both the AMM and final wallet minimums and preserves pre-existing custody funds. The signed minimums default to the full quote. A worse fill fails.
+
+The extended path supports a single full-weight swap. Use existing wallet and router ATAs and pre-wrap SOL. A withheld balance can prevent closing an ATA. Split and multi-hop extended routes, token ledgers and automatic account creation need separate production work. The native quote bounds apply to the AMM leg. For fee-bearing mints the adapter chooses one interval between fee caps with the widest range of output credits. This avoids upward jumps in marginal price within the advertised interval. An active 100% fee has no positive spot derivative and is excluded from automatic routing.
 
 ## Reproduce the checks
 
@@ -30,12 +50,19 @@ python3 -B "$adapter/prepare.py" "$work/titan" "$work/lean"
   cargo build-sbf --tools-version v1.57 --jobs 2 \
     --sbf-out-dir "$work/lean/program-template/target/deploy" -- --locked
 )
+(
+  cd "$work/lean/test-hook"
+  cargo build-sbf --tools-version v1.57 --jobs 2 \
+    --sbf-out-dir "$work/lean/program-template/target/deploy" -- --locked
+)
 python3 -B "$adapter/replay.py" "$work/lean"
 ```
 
-[prepare.py](prepare.py) exports commit `d37f568067ffc983c8bf7106ffc0054db0ca978d` from the local clone into a **new** directory, applies the registration patch, installs the venue files and copies both Cargo locks. It leaves the clone untouched. The resulting workspace has the layout Titan expects. Use the existing clone as the first argument to skip cloning again.
+[prepare.py](prepare.py) exports commit `d37f568067ffc983c8bf7106ffc0054db0ca978d` from the local clone into a **new** directory, applies the registration patch, installs the venue files and copies the locked dependency sets and local hook fixture. It leaves the clone untouched. The resulting workspace has the layout Titan expects. Use the existing clone as the first argument to skip cloning again.
 
 [replay.py](replay.py) checks the AMM executable hash and runs the template's shared tests with the [recorded accounts and executable](../jupiter/tests/fixtures/). It binds an ephemeral loopback port, answers only account reads and never forwards requests. Set `CARGO_NET_OFFLINE=true` once the dependencies are cached. The script rejects missing binaries, skipped venue tests, incomplete wiring and missing route samples. The template's generic structural scorecard checks for Raydium program dumps. The Lean simulations run separately and require each output to match.
+
+The [test hook](test-hook/src/lib.rs) exists only for LiteSVM. It verifies the transfer context and can reject a sentinel amount. Never deploy it.
 
 The quote benchmark uses the release profile. The allocation guard uses `release-debug` with assertions enabled. To reduce compilation cost, the runner disables optimization for the allocation check and host-side router test harness. The actual route program runs as a release SBF binary in LiteSVM.
 
@@ -50,12 +77,14 @@ On 2026-12-16 the structural scorecard reported **4/4 layers**. Each replay cros
 | [Bb87…AaNH](../jupiter/tests/fixtures/Bb87uJ7Tr9ZnPwzgRLMZasPUQsy4i8aCrZunpEgwAaNH.json) | 481607431 | Virtual liquidity and fees in B |
 | [GY5P…g7bT](../jupiter/tests/fixtures/GY5PWuVtpmdqEXviX8x9zhoFxqMorU61DoGmP5eqg7bT.json) | 481609903 | Different reserve depth and fees in B |
 
-[Venue tests](tests/lean_state.rs) also check 17 recorded fills and seven rejected inputs, bad account data, stale state after a failed or cancelled refresh, activation, one-sided liquidity, token restrictions, account order and minimum output. The direct pool creation examples are real. The nested Fair Launch instruction test is synthetic. These are historical, isolated single-leg simulations. Live multi-hop execution still needs validation in Titan's environment.
+[Venue tests](tests/lean_state.rs) also check 17 recorded fills and seven rejected inputs, bad account data, stale state after a failed or cancelled refresh, activation, one-sided liquidity, token restrictions, account order and minimum output. The direct pool creation examples are real. The nested Fair Launch instruction test is synthetic. Live multi-hop execution still needs validation in Titan's environment.
+
+[Extended route tests](program/extended_route.rs) add synthetic Token-2022 state to the 5CAN snapshot and execute the real Token-2022, Lean, compiled Titan and test hook programs in LiteSVM. Ten direct swaps and ten custody routes cover both directions with a fee, a delegate, a hook, all together and combinations on both mints. The last case runs four hook callbacks. Seven negative route tests check rollback after a hook veto, failed AMM and wallet minimums, elevated account privileges, malformed counts and a partial route weight. The extension fixtures model behavior locally. No live hook issuer is endorsed or tested by those cases.
 
 ## Production checklist for Titan
 
 1. **Verify the program.** At finalized mainnet slot `482203430`, ProgramData [`2tjHEXtdLZv9uFeTcVSp9wKaMHQr9tCp3fMfP9EJMrYi`](https://explorer.solana.com/address/2tjHEXtdLZv9uFeTcVSp9wKaMHQr9tCp3fMfP9EJMrYi) reported deployment slot `480486410`. The first 44,616 payload bytes after the 45-byte loader header matched SHA-256 `487a7a9b77bdb4a2f12bea1482d107440af0ebce31aad5214338e36756d8e640`. The remaining 44,616 bytes were zero. The program is upgradeable. Recheck the loader, authority, length, padding and hash before admission. Suspend routing on change until revalidated.
 2. **Backfill and subscribe.** Filter program-owned accounts on size 1024 and bytes `LEANAMM2` at offset zero (base58 `DkvLjahoKds`). Use the pool pubkey as the market identity. Preserve mint order and keep distinct pools for the same pair. Feed successful, decompiled transactions including inner instructions and resolved lookup addresses to `parse_pool_creations`. Revalidate candidates from account state.
-3. **Refresh from a coherent bank.** Read the pool, both mints, both vaults and Clock together. Use a fresh cache as the bank advances, including changes to slot or timestamp. The adapter validates the authority PDA, vault identities and coverage of reserves plus fee liabilities. It drops its prior snapshot on failed refresh. Enforce slot freshness upstream and avoid using the same pool independently twice in one route.
+3. **Refresh from a coherent bank.** Read the pool, both mints, both vaults and Clock together. Use the same bank for hook program and list lookups. Refresh subscriptions from `get_required_pubkeys_for_update` after discovery. Use a fresh cache as the bank advances, including changes to slot or timestamp. The adapter validates the authority PDA, vault identities and coverage of reserves plus fee liabilities. It drops its prior snapshot on failed refresh. Enforce slot freshness upstream and avoid using the same pool independently twice in one route.
 4. **Use the advertised directions and bounds.** Amounts are raw integer atoms. Virtual liquidity shapes prices but cannot be paid out. A pool can have only one executable direction. ExactOut is unsupported. Zero input gives the continuous spot price for an available side. The reported marginal price is the derivative before integer rounding. When the fee comes from input and one effective input atom can buy multiple output atoms, the router range starts at a minimum of 1,000,000 effective input atoms to bound fee rounding to one part per million. Smaller native fills can still be quoted directly. The minimum is an adapter policy, independent of the on-chain program.
-5. **Map the leg and enforce slippage.** Assign a production enum variant in both crates. The template uses `LeanAmmV2 { zero_for_one, minimum_out }`. True means A to B. The leg carries 11 native accounts plus the program ID. Use the actual authority and its funded token accounts, with wrapping and ATA setup handled by the router. The native instruction is 20 bytes containing opcode 3, direction 0 or 1, little-endian debit and minimum net credit, then two zero hook counts. The template has no user tolerance field, so this adapter defaults to the full quoted credit. A worse fill fails. Direct callers can supply a positive approved floor through `swap_with_minimum`. Titan must enforce the user's end-to-end minimum after all legs and fees and validate multi-hop and split routes before enabling production traffic.
+5. **Map the leg and enforce slippage.** Assign matching production enum variants in both crates. The ordinary `LeanAmmV2` leg carries 11 native accounts and the program ID. True means A to B. `LeanAmmV2Extended` adds four account counts in order of AMM input, AMM output, wallet deposit and wallet payout. Append the four lists in this order before the program ID. The native 20-byte instruction contains opcode 3, direction 0 or 1, little-endian debit and minimum net credit, then the two AMM hook counts. Only the first two lists reach Lean. Titan must port the extended dispatch and enforce the user's end-to-end minimum after all fees before enabling production traffic.

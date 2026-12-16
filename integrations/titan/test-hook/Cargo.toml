@@ -1,0 +1,26 @@
+[package]
+name = "lean-test-hook"
+version = "0.1.0"
+edition = "2021"
+description = "Local Token-2022 transfer hook for Titan adapter tests"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+solana-account-info = "3.2.0"
+solana-msg = "3.1.0"
+solana-program-entrypoint = "3.1.1"
+solana-program-error = "3.0.1"
+solana-pubkey = "4.4.0"
+spl-token-2022-interface = "4.0.0"
+spl-transfer-hook-interface = "2.1.0"
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("custom-heap", "custom-panic"))', 'cfg(target_os, values("solana"))'] }
