@@ -92,6 +92,10 @@
 #discoverRoot .dc-pair small span {white-space:nowrap}
 #discoverRoot .dc-pair small {font-size:12px}
 #discoverRoot .dc-pair b {text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+#discoverRoot .dc-pair .dc-tag {margin-top:5px}
+#discoverRoot .dc-sales h3 {font-size:14px;color:var(--ink-2);margin:20px 0 9px}
+#discoverRoot .dc-launched {display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+#discoverRoot .dc-launched .dc-related {white-space:nowrap}
 #discoverRoot .dc-amount b {font-size:14px}
 #discoverRoot .dc-amount small.dc-good {color:var(--ok)}
 #discoverRoot .dc-amount small.dc-bad {color:var(--bad)}

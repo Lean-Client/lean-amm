@@ -46,6 +46,34 @@ const feeds={
 };
 const loadEntries=source=>Object.fromEntries(Object.entries(source).map(([k,v])=>[k,readDiscoverFeed(k,v)]));
 const index=discoverIndex({...loadEntries(feeds),markets:discoverMarkets(pairs,key(5))},now);
+const closed={presale:key(51),mint:key(52),quote_mint:sol,pool:key(53),program:key(54),
+  pool_program:amm,opened:now-90,name:"Cedar Protocol",symbol:"CDR"};
+const settledPair={...pair,base:closed.mint,id:closed.pool,volume:null};
+
+test("completed launches identify only their own pool and remain discoverable without price history or token metadata",()=>{
+  const sales=readDiscoverFeed("sales",{...feeds.sales,presales:[],launched:[
+    {...closed,presale:key(56),pool:key(57),opened:now-240},
+    closed,{...closed,pool_program:key(58),presale:key(59)}
+  ]});
+  assert(sales.partial);
+  const pending=discoverIndex({sales},now);
+  assert.equal(pending.sales.length,0);
+  assert.deepEqual(pending.launches.map(s=>s.pool),[closed.pool,key(57)]);
+  const markets=discoverMarkets([{...settledPair,id:key(65),volume:8000},settledPair],key(5));
+  const result=discoverIndex({markets,sales},now);
+  assert.equal(result.markets[0].launch,undefined);
+  assert.equal(result.markets[1].launch.id,closed.presale);
+  for(const query of [closed.pool,closed.presale,"CDR","Cedar Protocol"]){
+    const found=searchDiscover(result,query);
+    assert.deepEqual(found.markets.map(p=>p.id),[closed.pool]);
+    assert.equal(found.launches[0].id,closed.presale);
+  }
+  for(const edits of [{base:usdc},{quote:usdc},{external:true,version:"meteora"}]){
+    const conflicted=discoverIndex({markets:discoverMarkets([{...settledPair,...edits}],key(5)),sales},now);
+    assert(!conflicted.markets[0].launch);
+    assert(!conflicted.launches.some(s=>s.id===closed.presale));
+  }
+});
 
 test("mainnet and vault boundaries, failed scans and malformed rows",()=>{
   for(const k of ["programs","proofs","sales"])assert.throws(()=>readDiscoverFeed(k,{...feeds[k],cluster:"devnet"}));
@@ -196,9 +224,9 @@ if(process.env.BROWSER_DRIVER)test("Discover lifecycle, links, search, responsiv
     await page.evaluate(({pairs,feeds,v1})=>{
       const maps={"/api/programs?cluster=mainnet-beta":"programs","/api/bounties":"bounties",
         "/presales.json":"sales","/api/proof-activity":"proofs"};
-      const state=window.state={reads:0,stars:[],feeds};
+      const state=window.state={reads:0,stars:[],feeds,pairs};
       window.api=setupDiscover({root:document.getElementById("discoverRoot"),legacyProgram:v1,
-        markets:{snapshot:async()=>pairs,toggleSaved:id=>!!state.stars.push(id)},
+        markets:{snapshot:async()=>pairs,cachedSnapshot:()=>pairs,toggleSaved:id=>!!state.stars.push(id)},
         read:async(path,signal)=>{
           if(signal.aborted || !maps[path])throw Error();
           state.reads++;
@@ -209,7 +237,7 @@ if(process.env.BROWSER_DRIVER)test("Discover lifecycle, links, search, responsiv
           return feeds[maps[path]];
         }});
       api.render();
-    },{pairs,feeds,v1:key(5)});
+    },{pairs,feeds:{...feeds,sales:{...feeds.sales,launched:[closed]}},v1:key(5)});
     assert.equal(await page.evaluate(()=>state.reads),0);
     await page.evaluate(()=>api.show(true));
     const root=page.locator("#discoverRoot");
@@ -228,6 +256,15 @@ if(process.env.BROWSER_DRIVER)test("Discover lifecycle, links, search, responsiv
     assert.equal(await root.locator(".dc-markets .dc-program-link a").first().getAttribute("href"),"/p/"+amm);
     assert.equal(await root.locator(".dc-entry > a").first().getAttribute("href"),"/proofs/"+proof.id);
     assert.equal(await root.locator(".dc-markets .dc-receipt").count(),3);
+    const completed=root.locator(".dc-launched");
+    assert.equal(await completed.locator(".dc-pair").getAttribute("href"),"/?t="+closed.mint+"&market="+closed.pool+"#token");
+    assert.equal(await completed.locator(".dc-related").getAttribute("href"),"/presales/"+closed.presale);
+    assert.match(await completed.innerText(),/CDR/);
+    await page.evaluate(p=>{state.pairs.push(p);api.render()},settledPair);
+    await root.locator("input").fill("CDR");
+    assert.equal(await root.locator(".dc-market a.dc-pair").count(),1);
+    assert.equal(await root.locator(".dc-market .dc-tag").textContent(),"Fair Launch");
+    await root.locator("input").fill("");
     await root.locator(".dc-star").first().click();
     assert.deepEqual(await page.evaluate(()=>state.stars),[key(41)]);
     for(const width of [1340,1024,768,390,320]){

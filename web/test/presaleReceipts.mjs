@@ -126,7 +126,7 @@ test("a wallet read preserves partial results without mixing sales and receipts"
   assert(incomplete);assert.equal(rows.length,1);assert.equal(rows[0].tokens,80n);
   await assert.rejects(readPresales({...c,getGenesisHash:()=>"wrong"},owner,new AbortController().signal));
 });
-async function simulateReceipt(address,pin,state,usdc,image){
+async function receiptFixture(address,pin,state,usdc,image){
     const {program,la,rc,id,auth}=await fixture(address,state);
     const loader=new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111");
     const p=account(loader,Buffer.alloc(36),true),d=account(loader,Buffer.alloc(45+2*pin.size));
@@ -140,13 +140,18 @@ async function simulateReceipt(address,pin,state,usdc,image){
       qa.data.set(USDC.toBytes(),0);qa.data.set(auth.toBytes(),32);qa.data[108]=1;
       qa.data.writeBigUInt64LE(50n,64);
     }
-    let simulations=0;
     const c={getGenesisHash:()=>genesis,getMultipleAccountsInfo:keys=>keys.length===2?[qa,null]:[p,d,la,rc,ma,va,clock],
-      getAccountInfo:()=>null,getLatestBlockhash:()=>({blockhash}),simulateTransaction(tx,cfg){
-        simulations++;assert(receiptSimulation([Buffer.from(tx.serialize()).toString("base64"),{...cfg,encoding:"base64"}]));
-        return {value:{err:null}};
-      }};
+      getAccountInfo:()=>null,getLatestBlockhash:()=>({blockhash})};
     const r=await position(rc,id,presale(la,program,sale,now),owner);
+    return {c,r,qa,rc,id,la,program,d,p};
+}
+async function simulateReceipt(address,pin,state,usdc,image){
+    const {c,r,qa,rc,id,la,program,d,p}=await receiptFixture(address,pin,state,usdc,image);
+    let simulations=0;
+    c.simulateTransaction=(tx,cfg)=>{
+      simulations++;assert(receiptSimulation([Buffer.from(tx.serialize()).toString("base64"),{...cfg,encoding:"base64"}]));
+      return {value:{err:null}};
+    };
     let active=true;
     const prepare=()=>payment(c,owner,r,()=>active);
     const tx=await prepare();
@@ -184,6 +189,56 @@ test("only a frozen, byte-identical release can simulate a receipt, with no sign
       pin.venue===5?"lean_launch_dlmm.so":"lean_launch_"+(pin.creator?"creator":["","amm","cpmm","damm","amm_v2"][pin.venue])+(pin.scheduled&&pin.venue!==4?"_scheduled":"")+(pin.capped?"_capped":"")+".so";
     await simulateReceipt(address,pin,state,usdc,readFileSync(process.env.LEAN_LAUNCH_BUILDS+"/"+filename));
   }
+});
+
+test("receipt simulations distinguish token account rent, network fees and invalid fee payers",async()=>{
+  const image=Buffer.alloc(80,55),hash=createHash("sha256").update(image).digest("hex");
+  const [address,pin]=splitPin(String(key(68)),4,hash,image.length);
+  releases.set(address,pin);
+  try{
+    const {c,r}=await receiptFixture(address,pin,2,false,image);
+    c.simulateTransaction=()=>({value:{err:null}});
+    const {tx}=await payment(c,owner,r,()=>true);
+    const draft=TransactionMessage.decompile(tx.message);
+    draft.instructions.unshift(ComputeBudgetProgram.setComputeUnitLimit({units:300000}));
+    const edited=new VersionedTransaction(draft.compileToV0Message());
+    edited.sign([wallet]);
+    const low=["Transfer: insufficient lamports 1000, need 2039280"], generic=/Receipt simulation failed/;
+    for(const [error,logs,reason] of [
+      ["InsufficientFundsForFee",null,/more SOL for the network fee\./],
+      ["InvalidAccountForFee",null,/connected account as the fee payer/],
+      [{InsufficientFundsForRent:{account_index:0}},null,/minimum SOL balance for rent/],
+      [i=>({InstructionError:[i,{Custom:1}]}),low,/rent to create a token account/],
+      [i=>({InstructionError:[i+1,{Custom:1}]}),low,generic],
+      [i=>({InstructionError:[i,{Custom:1}]}),["unrelated log"],generic],
+      [i=>({InstructionError:[i,{Custom:2}]}),low,generic],
+      [undefined,null,generic],["provider error",null,generic],
+    ]){
+      const calls=[], messages=[];
+      c.simulateTransaction=(unsigned,opts)=>{
+        calls.push({unsigned,opts});
+        if(error==="provider error")throw Error("raw provider response");
+        return {value:{err:typeof error==="function"?error(opts.replaceRecentBlockhash?0:1):error,logs}};
+      };
+      const matches=e=>{
+        assert.match(e.message,reason);assert.match(e.message,/Nothing was sent/);
+        assert.doesNotMatch(e.message,/2039280|raw provider|unrelated log|more SOL.*fee payer/);
+        messages.push(e.message);return true;
+      };
+      await assert.rejects(payment(c,owner,r,()=>true),matches);
+      await assert.rejects(verifyReceipt(c,tx,edited.serialize(),{current:()=>{}}),matches);
+      assert.equal(messages[0],messages[1]);
+      assert.deepEqual(calls.map(x=>x.opts.replaceRecentBlockhash),[true,false]);
+      assert(!isReceiptTransaction(calls[0].unsigned));
+      assert(calls.every(x=>x.unsigned.signatures.every(s=>!s.some(Boolean))));
+      assert.deepEqual(calls[1].unsigned.message.serialize(),edited.message.serialize());
+    }
+    let active=true;
+    c.simulateTransaction=()=>{active=false;return {value:{err:"InsufficientFundsForFee"}}};
+    await assert.rejects(payment(c,owner,r,()=>active),/receipt changed/);
+    active=true;
+    await assert.rejects(verifyReceipt(c,tx,edited.serialize(),{current:()=>{if(!active)throw Error("wallet switched")}}),/wallet switched/);
+  }finally{releases.delete(address);}
 });
 
 test("instant programs measure the 1 to 30 day window from the actual opening",async()=>{

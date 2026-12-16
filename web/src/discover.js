@@ -76,6 +76,15 @@ function sale(s) {
     features:launchTerms(s),stats:valid?stats:null};
 }
 
+// Completed sales are no longer open for contributions. Show their recorded
+// pool separately, including when the market feed is still warming up.
+function launched(s) {
+  demand(s.pool_program===V2_PROGRAM && [s.presale,s.mint,s.pool,s.program,s.quote_mint].every(address) &&
+    new Set([s.presale,s.mint,s.pool,s.quote_mint]).size===4 && count(s.opened) && s.opened>0);
+  return {id:s.presale,pool:s.pool,program:s.program,mint:s.mint,quote:s.quote_mint,
+    name:clean(s.name,72),symbol:clean(s.symbol,16),opened:s.opened};
+}
+
 function bounty(b) {
   demand(b.market===VAULT && address(b.address) && b.statement?.cluster===CHAIN &&
     ["sol","lean"].includes(b.kind) && typeof b.reward==="string" && /^\d{1,20}$/.test(b.reward));
@@ -109,7 +118,9 @@ export function readDiscoverFeed(kind,data) {
   if(kind==="programs")return rowsOf(data.programs,program);
   if(kind==="sales"){
     demand(count(data.unreadable));
-    return rowsOf(data.presales,sale,data.unreadable>0 || data.truncated===true);
+    const active=rowsOf(data.presales,sale,data.unreadable>0 || data.truncated===true);
+    const closed=rowsOf(Array.isArray(data.launched)?data.launched.slice(0,100):[],launched);
+    return {...active,launched:closed.rows,partial:active.partial||closed.partial};
   }
   demand(kind==="proofs" && data.market===VAULT && typeof data.partial==="boolean");
   return rowsOf(data.items,proof,data.partial);
@@ -155,7 +166,17 @@ function creatorRecords(sales,markets) {
 export function discoverIndex(feeds,now=sec()) {
   const rows = k => feeds[k]?.rows || [];
   const programs = [...rows("programs")].sort((a,b)=>b.read-a.read || a.name.localeCompare(b.name));
-  const markets = [...rows("markets")].sort((a,b)=>(b.volume??-1)-(a.volume??-1) ||
+  const pools=new Map(rows("markets").map(p=>[p.id,p]));
+  const launches=(feeds.sales?.launched || []).filter(s=>{
+    const p=pools.get(s.pool);
+    // Other pools can trade the very same mint. Never associate by ticker
+    // or even by mint alone, and don't link a conflicting market record.
+    return s.opened<=now && (!p || (p.program===V2_PROGRAM &&
+      ((p.base===s.mint && p.quote===s.quote) || (p.quote===s.mint && p.base===s.quote))));
+  }).sort((a,b)=>b.opened-a.opened || a.id.localeCompare(b.id));
+  const byPool=new Map(launches.map(s=>[s.pool,s]));
+  const markets = rows("markets").map(p=>byPool.has(p.id)?{...p,launch:byPool.get(p.id)}:p)
+    .sort((a,b)=>(b.volume??-1)-(a.volume??-1) ||
     (b.trades??-1)-(a.trades??-1) || b.created-a.created || a.id.localeCompare(b.id));
   const sales = rows("sales").filter(s=>s.end>now).map(s=>({...s,when:s.upcoming?s.start:s.end}))
     .sort((a,b)=>Number(b.upcoming)-Number(a.upcoming) || a.when-b.when);
@@ -167,7 +188,7 @@ export function discoverIndex(feeds,now=sec()) {
   const byProgram = new Map(programs.map(p=>[p.id,p]));
   const recent = new Map();
   for(const p of proofs)if(p.program && !recent.has(p.program))recent.set(p.program,p);
-  return {markets,sales,programs,proofs,bounties,creators:creatorRecords(sales,markets),byProgram,recent};
+  return {markets,sales,launches,programs,proofs,bounties,creators:creatorRecords(sales,markets),byProgram,recent};
 }
 
 export function searchDiscover(index,query) {
@@ -182,10 +203,13 @@ export function searchDiscover(index,query) {
   const token = k=>[k,tokens.info(k).symbol,tokens.info(k).name];
   // A token ticker can also be the first word of every venue name.
   // Resolve an exact symbol before broadening the search to venue labels.
-  const exact=parts.length===1 ? index.markets.filter(p=>[p.base,p.quote].some(k=>
-    tokens.info(k).symbol?.toLowerCase()===parts[0].toLowerCase())) : [];
+  const exact=parts.length===1 && !address(parts[0]) ? index.markets.filter(p=>
+    [p.launch?.symbol,tokens.info(p.base).symbol,tokens.info(p.quote).symbol].some(s=>
+      s?.toLowerCase()===parts[0].toLowerCase())) : [];
   return {
-    markets:exact.length ? exact : index.markets.filter(p=>matches(...related(p),...token(p.base),...token(p.quote),p.venue,p.creator)),
+    markets:exact.length ? exact : index.markets.filter(p=>matches(...related(p),...token(p.base),...token(p.quote),p.venue,p.creator,
+      p.launch?.id,p.launch?.name,p.launch?.symbol,p.launch&&"Fair Launch")),
+    launches:index.launches.filter(s=>matches(names.sales,s.id,s.pool,s.program,s.name,s.symbol,...token(s.mint),...token(s.quote),"Lean AMM v2")),
     sales:index.sales.filter(s=>matches(names.sales,...related(s),s.symbol,s.mint,s.creator,s.currency,s.quote_mint,s.quoteLabel,s.upcoming?"upcoming":"live")),
     programs:index.programs.filter(p=>matches(...related(p),p.description,p.scope,p.frozen,p.build)),
     proofs:index.proofs.filter(p=>matches(...related(p),p.prover,p.free?"free proof":"bounty proof",p.paid?"paid":"accepted")),
@@ -235,18 +259,31 @@ function marketRow(p,index,limit) {
   const change=p.change==null?"—":(p.change>0?"+":"")+p.change.toLocaleString("en-US",{maximumFractionDigits:2})+"%";
   const volume=p.volume==null?"—":(p.floor?"≥ ":"")+"$"+compact.format(p.volume);
   const level=limit>0 && p.volume>0 ? Math.min(100,p.volume/limit*100) : 0;
-  const ticker=clean(tokens.info(p.base).symbol,18)||short(p.base);
+  const ticker=clean(tokens.info(p.base).symbol,18)||(p.launch?.mint===p.base && p.launch.symbol)||short(p.base);
   return `<div class="dc-market dc-item">
     <button class="dc-star" type="button" data-star="${p.id}" aria-label="Save ${esc(p.name)}" aria-pressed="${p.saved}">${p.saved?"★":"☆"}</button>
     <a href="${esc(p.href)}" class="dc-pair">
       <span class="pairicons">${icon(tokens.info(p.base))}${icon(tokens.info(p.quote))}</span>
       <span><b>${esc(ticker)} <span>/ ${esc(clean(tokens.label(p.quote),20))}</span></b>
-        <small>${p.venue} · <span>${short(p.base)}</span></small>${p.warnings?tag("Check pool","dc-alert"):""}</span></a>
+        <small title="Pool ${p.id}">${p.venue} · <span>${short(p.id)}</span></small>${p.launch?tag("Fair Launch"):""}${p.warnings?tag("Check pool","dc-alert"):""}</span></a>
     <div class="dc-amount"><b>${p.price==null?"—":usd.format(p.price)}</b>
       <small class="${p.change>0?"dc-good":p.change<0?"dc-bad":""}">${change}</small></div>
     <div class="dc-amount"><b>${volume}</b>
       ${level?`<span class="dc-meter" aria-hidden="true"><i style="width:${level}%"></i></span>`:""}</div>
     <div class="dc-program-link">${evidence(p,index)}</div>
+  </div>`;
+}
+
+function launchedRow(s) {
+  const ticker=clean(tokens.info(s.mint).symbol,18)||s.symbol||short(s.mint);
+  const href="/?t="+s.mint+"&market="+s.pool+"#token";
+  return `<div class="dc-item dc-launched">
+    <a class="dc-pair" href="${esc(href)}" title="Mint ${s.mint}">
+      <span class="pairicons">${icon(tokens.info(s.mint))}${icon(tokens.info(s.quote))}</span>
+      <span><b>${esc(ticker)} <span>/ ${esc(clean(tokens.label(s.quote),20))}</span></b>
+        <small title="Pool ${s.pool}">Pool ${short(s.pool)} · ${relative(s.opened)}</small></span>
+    </a>
+    <a class="dc-related" href="/presales/${s.id}">Launch details ${arrow}</a>
   </div>`;
 }
 
@@ -328,28 +365,31 @@ const heading=(id,label)=>{
   return `<div class="dc-heading"><h2>${esc(label)}</h2>${link?`<a href="${link[0]}">${link[1]} ${arrow}</a>`:""}</div>`;
 };
 
-function section(id,all,index,opts,feeds) {
+function section(id,all,index,opts,feeds,launches) {
   const overview=opts.category==="all", filtered=!!opts.query;
   const sources=(id==="creators"?["sales","markets"]:[id]).map(k=>feeds[k]);
   const failed=sources.some(x=>x===null), pending=sources.some(x=>x===undefined);
   const partial=failed||sources.some(x=>x?.partial);
-  if(overview && filtered && !all.length)return "";
+  const recent=id==="sales" ? launches.slice(0,overview?3:opts.limit) : [];
+  if(overview && filtered && !all.length && !recent.length)return "";
   let rows=all, title=overview&&!filtered?titles[id]:names[id];
   if(id==="programs" && overview && !filtered)rows=[...all.filter(p=>p.hasProof),...all.filter(p=>!p.hasProof)];
   if(id==="markets" && overview && !filtered && !all.some(p=>p.volume>0)) title="Markets";
   const showing=rows.slice(0,overview?limits[id]:opts.limit);
   const header=heading(id,title);
-  const status=!rows.length?(pending?"Loading…":failed?"Feed unavailable. Try Refresh.":partial?"Some records are unavailable.":
+  const status=!rows.length&&!recent.length?(pending?"Loading…":failed?"Feed unavailable. Try Refresh.":partial?"Some records are unavailable.":
     filtered?"No matches in this category.":id==="sales"?"No live or upcoming Fair Launches.":"Nothing indexed yet."):"";
   const titleRow=id==="markets" && rows.length?
     '<div class="dc-market dc-caption"><span></span><span>Pair</span><span>Price · 24h</span><span>24h vol.</span><span>Program proofs</span></div>':"";
   const draw={markets:marketRow,sales:saleRow,programs:programRow,proofs:proofRow,bounties:bountyRow,creators:creatorRow}[id];
   const body=showing.map(row=>draw(row,index,rows[0]?.volume)).join("");
-  const rest=all.length>showing.length?(overview?more(id,`View all ${all.length} ${categoryName(id)}`):
+  const count=all.length+(id==="sales"?launches.length:0);
+  const rest=count>showing.length+recent.length?(overview?more(id,`View all ${count} ${categoryName(id)}`):
     '<button type="button" class="dc-more" data-more>Show more</button>'):"";
   return `<section class="dc-panel dc-${id}">
-    ${header}${titleRow}${body}${rest}
-    ${status?note(status,failed?"dc-warn":""):note(tips[id])}
+    ${header}${titleRow}${body}
+    ${recent.length?`<h3>Latest Lean AMM v2 launches</h3>${recent.map(launchedRow).join("")}`:""}${rest}
+    ${status?note(status,failed?"dc-warn":""):rows.length?note(tips[id]):""}
     ${partial && rows.length?note("Some records are missing from this view.","dc-warn"):""}
   </section>`;
 }
@@ -399,16 +439,16 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
     for(const id of Object.keys(categories)){
       const button=select(id);
       button.setAttribute("aria-pressed",String(opts.category===id));
-      button.querySelector("span").textContent=id==="all"||!querying?"":String(filtered[id].length);
+      button.querySelector("span").textContent=id==="all"||!querying?"":String(filtered[id].length+(id==="sales"?filtered.launches.length:0));
     }
     const sections=overview?order:[opts.category];
     if(sections.includes("sales"))void warmRaisePrices(filtered.sales.slice(0,overview?limits.sales:opts.limit),paint);
-    const total=sections.reduce((n,k)=>n+filtered[k].length,0);
+    const total=sections.reduce((n,k)=>n+filtered[k].length+(k==="sales"?filtered.launches.length:0),0);
     const missing=["markets",...Object.keys(feeds)].filter(k=>results[k]===null || results[k]?.partial);
     let status=querying?(busy.size?"Searching available records…":total?text(total,"result"):"No matching results."):"";
     if(missing.length)status+=(status?" · ":"")+"Incomplete data for "+missing.map(categoryName).join(", ")+".";
     get(".dc-feedback").textContent=status;
-    const content=sections.map(k=>section(k,filtered[k],index,opts,results)).join("") ||
+    const content=sections.map(k=>section(k,filtered[k],index,opts,results,filtered.launches)).join("") ||
       `<div class="dc-panel dc-zero">${busy.size?"Checking the indexes…":"Try a mint, program address or fewer words."}</div>`;
     panels.classList.toggle("dc-wide",!overview);
     if(previous===content)return;
@@ -449,8 +489,12 @@ export function setupDiscover({root,markets,legacyProgram,read=readPublic}) {
       lastFeed=now;
       for(const id of Object.keys(feeds))void load(id);
     }
-    // Refresh market rows from the shared cache after the app's initial pool
-    // read and during its regular renders. The market service owns its TTL.
+    // Don't hide a freshly loaded pool behind a pending history request or
+    // the ten-second refresh interval. This snapshot performs no network I/O.
+    if (markets.cachedSnapshot) {
+      try { results.markets=discoverMarkets(markets.cachedSnapshot(marketQuery()),legacyProgram); }
+      catch { results.markets=null; }
+    }
     if(force || now-lastMarket>=10000 || !results.markets?.rows.some(p=>!p.external)){
       lastMarket=now;
       void load("markets");

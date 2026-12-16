@@ -1,4 +1,5 @@
 import {PublicKey, SYSVAR_CLOCK_PUBKEY as clock, VersionedTransaction} from "@solana/web3.js";
+import {ATA} from "./amm.js";
 import {USDC, wsol, native2022, spl, extended, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
 import {signSwap} from "./swapWallet.js";
 
@@ -238,6 +239,31 @@ async function checkRelease(program,programData,executable,storage) {
     storage?.owner.equals(loader)&&!storage.executable&&d.length>=45+pin.size&&d.readUInt32LE()===3&&d[12]===0&&
     !d.subarray(45+pin.size).some(Boolean)&&await hash(d.subarray(45,45+pin.size))===pin.hash);
 }
+
+async function simulateReceipt(connection,tx,replaceRecentBlockhash,ensureCurrent) {
+  let result;
+  try {
+    result=await connection.simulateTransaction(tx,{commitment:"confirmed",sigVerify:false,replaceRecentBlockhash});
+  } catch { /* Keep provider errors and logs out of the wallet message. */ }
+  ensureCurrent?.();
+  const value=result?.value, err=value?.err;
+  if(err===null)return;
+  if(err==="BlockhashNotFound")throw Error("This transaction expired. Refresh your receipt and try again. Nothing was sent.");
+  if(err==="InsufficientFundsForFee")throw Error("This wallet needs more SOL for the network fee. Nothing was sent.");
+  if(err==="InvalidAccountForFee")throw Error("Solana couldn’t use the connected account as the fee payer. Check the wallet’s SOL account. Nothing was sent.");
+  if(err?.InsufficientFundsForRent)throw Error("This transaction would leave an account below the minimum SOL balance for rent. Nothing was sent.");
+  // Custom error 1 is program-specific. Attribute it to token account
+  // rent only when the failed creation also reports a SOL shortfall.
+  const failed=err?.InstructionError;
+  if(Array.isArray(failed)&&Number.isSafeInteger(failed[0])&&failed[1]?.Custom===1){
+    const ix=tx.message.compiledInstructions[failed[0]];
+    if(ix?.data[0]===1&&ATA.equals(tx.message.staticAccountKeys[ix.programIdIndex])&&
+      Array.isArray(value.logs)&&value.logs.some(line=>typeof line==="string"&&/\binsufficient lamports\b/i.test(line)))
+      throw Error("This wallet needs more SOL for the network fee and rent to create a token account. Nothing was sent.");
+  }
+  throw Error("Receipt simulation failed. Refresh the portfolio and review your receipt. Nothing was sent.");
+}
+
 export async function payment(c,owner,r,current) {
   if(releases.get(String(r.program))?.extendedQuote)throw Error("Review raise token fees and transfer hooks on the Fair Launch page.");
   check(current()&&r.receipt&&["claim","refund","cancelled"].includes(r.phase)&&await c.getGenesisHash()===mainnet);
@@ -282,9 +308,8 @@ export async function payment(c,owner,r,current) {
   const {blockhash}=await c.getLatestBlockhash("confirmed");
   const tx=new VersionedTransaction(receiptMessage({owner,sale,receipt,program,kind,token,mint,vault,create,
     quoteMint:fresh.quoteMint,quoteVault:fresh.quoteVault,quoteProgram:fresh.quoteProgram},blockhash));
-  const {value}=await c.simulateTransaction(tx,{commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:true});
-  check(current()&&value?.err===null);
   const ensureCurrent=()=>check(current());
+  await simulateReceipt(c,tx,true,ensureCurrent);
   payments.add(tx);
   return {tx,signers:[],beforeSign:ensureCurrent,ensureCurrent};
 }
@@ -299,13 +324,7 @@ export async function verifyReceipt(connection,tx,signed,{current,reviewFee}) {
   const {recentBlockhash}=VersionedTransaction.deserialize(signed).message;
   const requireSimulation=expected.recentBlockhash!==recentBlockhash;
   expected.recentBlockhash=recentBlockhash;
-  return signSwap(expected,signed,[],{current,reviewFee,requireSimulation,simulate:async unsigned=>{
-    // Verify the exact blockhash chosen by the wallet. Replacing it here
-    // could let an expired transaction pass simulation.
-    const {value}=await connection.simulateTransaction(unsigned,{
-      commitment:"confirmed",sigVerify:false,replaceRecentBlockhash:false
-    });
-    if(value?.err==="BlockhashNotFound")throw Error("This transaction expired. Refresh your receipt and try again. Nothing was sent.");
-    if(value?.err!==null)throw Error("The updated receipt failed simulation. Refresh and try again. Nothing was sent.");
-  }});
+  // Keep the wallet's exact blockhash for the unsigned recheck.
+  return signSwap(expected,signed,[],{current,reviewFee,requireSimulation,
+    simulate:unsigned=>simulateReceipt(connection,unsigned,false,current)});
 }

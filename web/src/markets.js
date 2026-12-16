@@ -130,8 +130,8 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     $("mkWatch").textContent=active?"★ Saved":"☆ Save";
     $("mkWatch").setAttribute("aria-pressed",String(!!active));
   }
-  function explorerRows(query=opts.text.trim()){
-    const all=new Map(rows.map(row=>[row.id,row]));
+  function explorerRows(query=opts.text.trim(),source=rows){
+    const all=new Map(source.map(row=>[row.id,row]));
     if(!mainnet())return [...all.values()];
     const extra=new Set(savedMints.values());
     if(tokens.isAddress(query))extra.add(query);
@@ -227,10 +227,15 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
     if(syncing)await syncing;
     if(cacheKey!==pools().map(p=>String(p.address)).sort().join(",") || (includeLeanSpot&&!includesLeanSpot))return update(includeLeanSpot);
   }
+  // Pool reads finish independently of venue and price history requests.
+  // Make the current roster searchable while the latter are still loading.
+  function cachedSnapshot(query=""){
+    return explorerRows(query,service.pairs(pools())).map(p=>({...p,saved:opts.stars.has(p.id)}));
+  }
   async function snapshot(query=""){
     const lookup=mainnet() && tokens.isAddress(query);
     await Promise.all([update(),lookup && service.discoverToken(query),lookup && tokens.lookup([query]).catch(()=>{})]);
-    return explorerRows(query).map(p=>({...p,saved:opts.stars.has(p.id)}));
+    return cachedSnapshot(query);
   }
   function current(mint){
     const q=new URLSearchParams(location.search),pin=q.get("pool")||q.get("market");
@@ -575,5 +580,5 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
         {rootMargin:"140px"}).observe($("lcMarkets"));
     }else visible=true;
   }
-  return {update,refresh,current,close,home,snapshot,toggleSaved:star,v2History:service.v2History,tick:opts=>alerts.tick(opts).catch(()=>{})};
+  return {update,refresh,current,close,home,snapshot,cachedSnapshot,toggleSaved:star,v2History:service.v2History,tick:opts=>alerts.tick(opts).catch(()=>{})};
 }

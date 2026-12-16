@@ -247,6 +247,7 @@ async function loadPools() {
   await reading;
   if (request !== poolRequest) return;
   render();
+  discover.render();
   loadArtwork();
   await loadStakePool().catch(() => {
     if (request === poolRequest) { stakePool = null; reserveFree = 0n; stakeError = true; }
@@ -259,7 +260,6 @@ async function loadPools() {
   if (!$("view-pairs").hidden) markets.update();
   markets.home();
   markets.tick({fresh:!readError});
-  discover.render();
 }
 
 /** lSOL's stake pool, and what its reserve can pay out now (less the reserve's own rent). */
