@@ -177,7 +177,9 @@ function records() {
       }
       const sale = isKey(l.sale) ? `<a href="/presales/${l.sale}" title="${l.sale}">${short(l.sale)} ↗</a>` : "—";
       return [sale, stamp(l.settledAt), amount(l.acceptedRaw), share(l.treasuryRaw, l.treasuryPaidRaw),
-        share(l.buybackRaw, l.buybackPaidRaw), l.verified === false ? "Unverified" : transaction(l.signature)];
+        share(l.buybackRaw, l.buybackPaidRaw), l.verified === false
+          ? '<span title="The sale settled. Its fee transfers still need to be matched to a finalized transaction.">Receipt pending</span>'
+          : transaction(l.signature)];
     };
     message = "No Fair Launches have settled in the tracked period.";
   }

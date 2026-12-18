@@ -240,3 +240,81 @@ test("cold-start fallback retains the newest complete snapshot and drops time-se
   assert.equal(previousSnapshot({...snap,asOf:"invalid"},now),null);
   assert.equal(combine({...snap,stale:true},null,null).stale,true);
 });
+
+test("only the display accepts the exact native refund from a proven bundled claim",async()=>{
+  const {verifyReportedPayment}=await import("../treasury/revenue.mjs");
+  const row=INITIAL_PAYMENTS[0], receipt=key(34), owner=key(35), deposit="4".repeat(88);
+  const total=BigInt(row.acceptedRaw)+321n;
+  const buf=Buffer.alloc(9);buf[0]=2;buf.writeBigUInt64LE(total,1);
+  let encoded="";
+  const alphabet="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+  for(let n=BigInt("0x"+buf.toString("hex"));n;n/=58n)encoded=alphabet[Number(n%58n)]+encoded;
+  const make=(mutate=()=>{})=>{
+    const prev={slot:9,transaction:{signatures:[deposit],message:{
+      accountKeys:[row.sale,receipt,owner,row.program],
+      instructions:[{accounts:[0,1,2,4],programIdIndex:3,data:encoded}]}},
+      meta:{err:null,innerInstructions:[],preBalances:[0],postBalances:[Number(total)]}};
+    const history=[{signature:row.signature,slot:10,err:null},{signature:deposit,slot:9,err:null}];
+    const claim={programIdIndex:2,data:"6",accounts:[1,5,6,7,8,9,10,11]};
+    const base=fakeRpc(t=>{
+      t.slot=10;
+      t.meta.loadedAddresses.writable.push(receipt,owner,key(36),key(37),key(38),key(39),key(40));
+      t.meta.preBalances[1]+=321;
+      t.meta.preBalances[5]=535600;
+      t.meta.postBalances[5]=0;
+      t.transaction.message.instructions.push(claim);
+      mutate({t,prev,history,claim});
+    });
+    return async (method,args)=>{
+      if(method==="getSignaturesForAddress"){
+        assert.equal(args[0],receipt);
+        return history;
+      }
+      if(method==="getTransaction" && args[0]===deposit)return prev;
+      if(method!=="getMultipleAccounts")return base(method,args);
+      const d=saleBytes(row);
+      d.writeBigUInt64LE(321n,288);
+      return {value:[{owner:row.program,data:[d.toString("base64"),"base64"],executable:false}]};
+    };
+  };
+  assert.equal((await verifyReportedPayment(row,make())).buybackPaidRaw,row.buybackRaw);
+  await assert.rejects(verifyLaunchPayments({launches:[row],rpc:make()}),/verify finalized/);
+  for(const mutate of [
+    ({t})=>t.meta.preBalances[1]--, ({t})=>t.meta.preBalances[1]++,
+    ({t})=>t.meta.postBalances[3]--, ({t})=>t.meta.postBalances[4]++,
+    ({t})=>t.meta.postBalances[5]++, ({claim})=>claim.data="7", ({claim})=>claim.accounts[2]=8,
+    ({history})=>history.pop(), ({history})=>history.push(history[1]),
+    ({prev})=>prev.meta.err={}, ({prev})=>prev.meta.postBalances[0]--,
+    ({prev})=>prev.transaction.message.instructions[0].data="6"
+  ])assert.equal(await verifyReportedPayment(row,make(mutate)),null);
+});
+
+test("a failed receipt is isolated and finalized evidence is reused only for identical terms",async()=>{
+  const {withReceipts}=await import("../api/revenue.js");
+  const launches=INITIAL_PAYMENTS.slice(0,2).map(r=>({...r,verified:false,signature:null}));
+  const report={launches,coverage:{settled:2}};
+  const bad=fakeRpc(tx=>{if(tx.transaction.signatures[0]===INITIAL_PAYMENTS[1].signature)tx.meta.postBalances[3]--});
+  const partial=await withReceipts(report,bad);
+  assert.equal(partial.coverage.verifiedPayments,1);
+  assert.equal(partial.launches[0].signature,INITIAL_PAYMENTS[0].signature);
+  assert.equal(partial.launches[1].signature,null);
+  assert.equal((await withReceipts(report,null,[partial])).coverage.verifiedPayments,1);
+  const complete=await withReceipts(report,fakeRpc(),[partial]);
+  assert.equal(complete.coverage.verifiedPayments,2);
+  assert.equal((await withReceipts(report,null,[complete])).coverage.verifiedPayments,2);
+  assert.equal((await withReceipts({...report,launches:[{...launches[0],buybackRaw:"1"}]},null,[complete])).coverage.verifiedPayments,0);
+  assert.equal(launches[0].verified,false);
+});
+
+test("slow optional receipts do not block the report or modify a returned snapshot",async()=>{
+  const {withReceipts}=await import("../api/revenue.js");
+  const report={launches:[{...INITIAL_PAYMENTS[0],verified:false,signature:null}],coverage:{settled:1}};
+  let release,calls=0;
+  const pending=new Promise(done=>{release=done});
+  const result=await withReceipts(report,()=>{calls++;return pending},[],10);
+  release(V2_GENESIS);
+  await new Promise(done=>setImmediate(done));
+  assert.equal(result.coverage.verifiedPayments,0);
+  assert.equal(result.launches[0].signature,null);
+  assert.equal(calls,1);
+});

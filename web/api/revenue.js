@@ -3,9 +3,10 @@
 import {getCache} from "@vercel/functions";
 import {readReport} from "../treasury/status.mjs";
 import {Connection} from "@solana/web3.js";
-import {loadRevenue,verifyLaunchPayments} from "../treasury/revenue.mjs";
+import {loadRevenue,verifyReportedPayment} from "../treasury/revenue.mjs";
 import {inspectClaims} from "../treasury/claims.mjs";
 import {readBuybacks} from "../treasury/buybacks.mjs";
+import {SOL} from "../src/dayPrices.js";
 import {V2_GENESIS} from "../src/v2deployment.js";
 
 const endpoint=process.env.HELIUS_RPC_URL || process.env.MAINNET_RPC_URL || process.env.RPC_URL ||
@@ -41,7 +42,59 @@ export function combine(r,claims,buybacks) {
   return {...r,tokens,buybacks,claimableUsd:claims?sum:null,stale:r.stale===true};
 }
 
+// Finalized SOL receipts replayed against both destination balances. The
+// second transaction also refunded 679210018 lamports on a 1 SOL receipt.
+// Display history is separate from the four initial worker credits.
+const history=[
+  ["F3MNHzA7xLZTnRCbUs4wQebynxUoCuZZJTwjo5vue2m7","9B4bhHEJaPpV1YQNfuR7SrXN3TweugAso1t95wR8TXKH",
+    "2026-12-18T09:00:45.000Z","79159757720","1978993943",
+    "5eRA6hjM8W48HofGnEQySpp3UWGgYHeCHZxAsrpguTAFpvLyyEYtBqyksMARbct6Vwwr1e6r7fXWKSUcEiDXupcy"],
+  ["A5yQT5pc8D9hXQkJ7pBDmzptS4PQADX1MqqGgM2PsuKQ","5QF8ShqABQuYEyA1WESXtKYKVmvAVTD1cBgQtJAUbyDq",
+    "2026-12-18T17:00:04.000Z","100000000000","2500000000",
+    "4XjDhGnpX6Zh8e7PswZF9YNjCWqYSDFNC6LyBfQEegg4TSogeR3Nwtvadfqv6MyC3ESn21vhkdjgoyYS2zjyfhky"],
+].map(([sale,program,settledAt,acceptedRaw,share,signature])=>({
+  sale,program,settledAt,acceptedRaw,signature,verified:true,mint:SOL,tokenProgram:null,decimals:9,
+  treasuryRaw:share,buybackRaw:share,treasuryPaidRaw:share,buybackPaidRaw:share
+}));
+
+const terms=["sale","program","settledAt","mint","tokenProgram","decimals","acceptedRaw","treasuryRaw","buybackRaw"];
+export async function withReceipts(report,read,previous=[],budgetMs=3500) {
+  const receipts=new Map();
+  for(const r of [...previous.flatMap(p=>p?.launches??[]),...history]) {
+    if(r.verified===true && r.treasuryPaidRaw===r.treasuryRaw && r.buybackPaidRaw===r.buybackRaw &&
+       /^[1-9A-HJ-NP-Za-km-z]{86,88}$/.test(r.signature))receipts.set(r.sale,r);
+  }
+  const launches=report.launches.map(row=>{
+    const saved=receipts.get(row.sale);
+    return !row.verified && saved && terms.every(k=>saved[k]===row[k]) ? saved : row;
+  });
+  const pending=launches.filter(r=>!r.verified).reverse();
+  if(read && pending.length && budgetMs>0){
+    // Keep optional receipt checks inside the dashboard request budget.
+    // Rotate so a few ambiguous transactions cannot starve older receipts.
+    const requests=new Map();
+    const start=pending.length>4 ? Math.floor(Date.now()/60000)%pending.length : 0;
+    const batch=[...pending,...pending].slice(start,start+Math.min(pending.length,4));
+    let timer,closed=false;
+    const limit=new Promise(resolve=>{timer=setTimeout(resolve,budgetMs);});
+    const rpc=(method,params)=>{
+      if(closed)throw Error("Receipt deadline");
+      const id=JSON.stringify([method,params]);
+      if(!requests.has(id))requests.set(id,read(method,params));
+      return requests.get(id);
+    };
+    try{
+      await Promise.race([limit,Promise.all(batch.map(async row=>{
+        const confirmed=await verifyReportedPayment(row,rpc);
+        if(!closed && confirmed && terms.every(k=>confirmed[k]===row[k])) launches[launches.indexOf(row)]=confirmed;
+      }))]);
+    }finally{closed=true;clearTimeout(timer);}
+  }
+  return {...report,launches,coverage:{...report.coverage,verifiedPayments:launches.filter(l=>l.verified).length}};
+}
+
 async function refresh(){
+  const deadline=Date.now()+16000;
   const [r,claims,buys]=await Promise.all([
     retry(()=>loadRevenue({previous:report,forDisplay:true})),
     retry(()=>inspectClaims(c)).catch(()=>null),
@@ -49,13 +102,8 @@ async function refresh(){
   ]);
   report=r;
   if(buys)lastBuys=buys;
-  const missing=r.launches.filter(l=>!l.verified && !l.signature).slice(-4);
-  let verified=[];
-  if(missing.length)verified=await verifyLaunchPayments({launches:missing,rpc}).catch(()=>[]);
-  const receipts=new Map(verified.map(v=>[v.sale,v]));
-  const result=combine(r,claims,buys);
-  result.launches=r.launches.map(l=>receipts.get(l.sale)??l);
-  result.coverage={...r.coverage,verifiedPayments:result.launches.filter(l=>l.verified).length};
+  const prior=await Promise.resolve().then(()=>snapshots().get(snapshotKey)).catch(()=>null);
+  const result=await withReceipts(combine(r,claims,buys),rpc,[prior,cached],Math.min(3500,deadline-Date.now()));
   // This copy survives cold starts while the historical index rebuilds. It
   // never seeds the private replay cursor or the separately signed heartbeat.
   await rememberSnapshot(result).catch(()=>{});
@@ -67,7 +115,8 @@ const snapshots=()=>getCache({namespace:"lean-revenue"});
 const snapshotKey="dashboard-v1";
 export async function rememberSnapshot(result,store=snapshots()) {
   const prior=await store.get(snapshotKey);
-  if (prior && Date.parse(prior.asOf)>=Date.parse(result.asOf)) return;
+  if (prior && (Date.parse(prior.asOf)>Date.parse(result.asOf) ||
+      (prior.asOf===result.asOf && prior.coverage.verifiedPayments>=result.coverage.verifiedPayments))) return;
   await store.set(snapshotKey,result,{name:"Revenue history",ttl:86400});
 }
 
@@ -98,7 +147,7 @@ export default async function handler(req,res) {
     const local=previousSnapshot(cached);
     const shared=await Promise.resolve().then(()=>snapshots().get(snapshotKey)).then(v=>previousSnapshot(v)).catch(()=>null);
     const fallback=shared && (!local || shared.asOf>local.asOf) ? shared : local;
-    if(fallback)return res.status(200).json({...fallback,automation});
+    if(fallback)return res.status(200).json({...await withReceipts(fallback),automation});
     return res.status(503).json({error:"Revenue snapshot unavailable."});
   }
 }

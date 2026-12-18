@@ -108,6 +108,13 @@ try {
   assert.match(await text("rvRecords"),/Received 0\.28 SOL/);
   assert.equal(await page.locator("#rvRecords a").first().getAttribute("href"), "/presales/"+wallet);
 
+  assert.equal(await page.locator('#rvRecords a[href*="solscan.io/tx/"]').getAttribute("href"), "https://solscan.io/tx/"+signature);
+  snapshot = {...data,launches:[{...data.launches[0],verified:false}]};
+  await show();
+  await page.locator("[data-ledger=launches]").click();
+  assert.match(await text("rvRecords"),/Receipt pending/);
+  assert.equal(await page.locator('#rvRecords a[href*="solscan.io/tx/"]').count(),0);
+
   for (const [action,expected] of Object.entries({bought:/LEAN purchase/,price:/market prices/,
     cooldown:/previous buyback policy/,route:/swap route/,paused:/paused/,funds:/exceed 5 SOL/,checking:/no result/})) {
     snapshot = {...data, automation:{...automation,action,impactPct:null,availableRaw:"0"}};
