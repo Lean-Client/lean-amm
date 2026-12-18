@@ -239,6 +239,25 @@ export function quoteAdd(pool, sendA, sendB) {
     refundB: right.refund - transferFee(right.refund, pool.infoB.fee) };
 }
 
+// Minima in the instruction are gross. Find the smallest permitted debit
+// that also meets the net tolerance under the current fee schedule. SPL
+// fees are capped and round up, so the inverse has plateaus.
+export function withdrawalFloor(gross, config, slipBps) {
+  requireU64(gross,"withdrawal");
+  if (!Number.isInteger(slipBps) || slipBps<0 || slipBps>10000) throw Error("Invalid slippage");
+  const floor=n=>n ? (n*BigInt(10000-slipBps)/10000n || 1n) : 0n;
+  let lo=floor(gross), hi=gross;
+  const net=n=>n-transferFee(n,config);
+  const target=floor(net(gross));
+  if (net(lo) >= target) return lo;
+  while (lo<hi) {
+    const mid=(lo+hi)/2n;
+    if (net(mid)<target) lo=mid+1n;
+    else hi=mid;
+  }
+  return lo;
+}
+
 // The program checks withdrawal minima against gross amounts before transfer.
 export function quoteRemove(pool, liquidity) {
   checkLiquidity(pool);

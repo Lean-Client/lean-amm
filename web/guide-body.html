@@ -275,16 +275,17 @@
       </table>
     </div>
     <p>Below 0.50%, the protocol receives half the rate. From 0.50% through 1% it receives 0.25%. Above 1% it receives 0.25% plus a tenth of the excess over 1%. The program rounds the total fee and protocol amount up separately to whole base units. LPs receive the difference.</p>
-    <p>Collection mode determines whether the fee applies to input received or gross output. The protocol share follows the rate in force for that swap. When dynamic fees are enabled, the first swap after an idle period uses the preceding volatility measure. The update affects subsequent swaps.</p>
+    <p>Collection mode determines whether the fee applies to input received or gross output. The protocol share follows the rate in force for that swap. When dynamic fees are enabled, the first swap after an idle period uses the preceding volatility measure. The current swap’s price movement affects subsequent swaps. Quoters should use the stored volatility even after the decay interval.</p>
     <p><a href="https://github.com/Lean-Client/lean-amm/blob/c340e279d1ae09b3672209550ce1e38039d9f205/LeanAmmV2/Fees.lean">Read the v2 fee formulas</a></p>
   </details>
   <details>
     <summary>How do price ranges work?</summary>
     <p>V2 prices trades using real reserves plus virtual amounts. The full-range setting has zero virtual amounts. A narrower range changes how quickly the price moves for a given trade. The virtual amounts cannot be withdrawn, and the program refuses swaps that would exhaust the real output reserve.</p>
-    <p>Adding or removing liquidity scales the reserves. Rounding down the virtual amounts across repeated changes can widen a range. A position’s eventual withdrawal still depends on the real tokens left in the pool.</p>
+    <p>Adding or removing liquidity scales the reserves. The program rounds each virtual amount and the B reference down on both deposit and withdrawal. Reversing a deposit can therefore leave a different price range. Removing the final liquidity unit leaves this pool unable to accept further deposits. A position’s eventual withdrawal still depends on the real tokens left in the pool.</p>
   </details>
   <details>
     <summary>Which token controls and proof limits matter in v2?</summary>
+    <p>LP fee claims and withdrawals require both token transfers to succeed when both amounts are positive. A freeze or paused mint on one side can prevent payment of both. Withdrawal minimums apply to gross vault debits. The interface accounts for the current transfer fee when choosing minimums, but a fee change before execution can reduce the amount received.</p>
     <p>V2 permits more Token-2022 extensions. A permanent delegate can move tokens from a vault. A freeze or pause authority can stop transfers, and a transfer hook can refuse them. Check the current mint settings because authorities can change after pool creation.</p>
     <p>If a vault holds less than its recorded reserves and fees owed, the program rejects swaps and additions. Withdrawals and claims can still compete for what remains. A transfer fee reduces the amount credited to a recipient. The swap minimum applies to the amount received, while withdrawal minimums apply to gross amounts leaving the pool.</p>
     <p>The candidate’s compiled proofs cover selected instruction paths, including the protocol rate calculation and swap output check. Full execution, token program behavior and settlement across all instructions remain outside that coverage.</p>

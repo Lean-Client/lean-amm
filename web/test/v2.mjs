@@ -7,7 +7,7 @@ for (const mint of QUOTES) {
 assert.deepEqual(poolPairFromSwap(SOL, QUOTES[0]),[SOL,QUOTES[0]]);
 assert.deepEqual(poolPairFromSwap(QUOTES[0], SOL),[SOL,QUOTES[0]]);
 assert.deepEqual(poolPairFromSwap("customA","customB"),["customA","customB"]);
-import {readPool, readPosition, feeRate, protocolRate, quote} from "../src/v2.js";
+import {withdrawalFloor, transferFee, readPool, readPosition, feeRate, protocolRate, quote} from "../src/v2.js";
 const b=Buffer.alloc(1056).subarray(32), encode=x=>Buffer.from(x).toString("hex");
 b.write("LEANAMM2");
 b[12]=1; b[424]=1; b[552+64]=2; b[376+3]=128;
@@ -69,4 +69,22 @@ assert(quote({...stale,referenceB:0n},false,limit,now));
 const falling={...dynamic,a:{...p.a,reserve:1n},b:{...p.b,reserve:limit+2n}};
 assert.equal(quote(falling,true,limit+1n,now),null);
 assert(quote({...falling,dynamic:false},true,limit+1n,now));
+// Fee rounding and the cap must not weaken the previous gross floor.
+// Compare with an independent linear search over small raw withdrawals.
+for (const bps of [0n,1n,500n,5000n,9999n,10000n]) for (const maximum of [0n,3n,100n]) {
+  const fee={bps,maximum};
+  const net=n=>n-transferFee(n,fee);
+  for (const slip of [0,50,2500,5000,10000]) for(let gross=0n;gross<64n;gross++) {
+    const floor=n=>n===0n?0n:BigInt(Math.max(1,Math.floor(Number(n)*(1-slip/10000))));
+    let want=floor(gross);
+    while(net(want)<floor(net(gross))) want++;
+    assert.equal(withdrawalFloor(gross,fee,slip),want);
+  }
+}
+assert.equal(withdrawalFloor(9n,{bps:1n,maximum:2n},5000),5n);
+assert.equal(withdrawalFloor(9n,null,5000),4n);
+assert.throws(()=>withdrawalFloor(1n,null,-1));
+// A quote from rest and the first quote after idle use stored volatility.
+const idle={...p,dynamic:true,volatility:100000n,control:100000n,filter:1,decay:3,lastUpdate:1n};
+assert.equal(feeRate(idle,99n)-feeRate({...idle,volatility:0n},99n),10000n);
 console.log("v2 account and quote checks passed");

@@ -1,6 +1,6 @@
 import { PublicKey } from "@solana/web3.js";
 import * as v2 from "./v2client.js";
-import { transferFee } from "./v2.js";
+import { transferFee, withdrawalFloor } from "./v2.js";
 import { poolPairFromSwap } from "./dayPrices.js";
 import { live, state, program, verified, warnings, pct, reason, owned } from "./v2bridge.js";
 import * as amm from "./amm.js";
@@ -270,6 +270,10 @@ export function setupV2(io) {
       <div class="pcts">${[25,50,75,100].map(n=>`<button type="button" class="pill" data-part="${n}">${n}%</button>`).join("")}</div>
       <p class="sub">Minimums apply to the gross outputs before token fees. You may receive less after fees.</p>`;
     if (kind==="claim") fields.innerHTML='<p>Claim your accrued fees. This keeps your position and its locks in place. Fee growth continues until execution.</p>';
+    if ((kind==="add" || kind==="remove") && (p.virtA || p.virtB))
+      fields.insertAdjacentHTML("beforeend",'<p class="sub">Virtual reserves round down when liquidity changes. Small deposits and withdrawals can shift the price range.</p>');
+    if (kind==="claim" || kind==="remove")
+      fields.insertAdjacentHTML("beforeend",'<p class="sub">Both sides settle together. If either token blocks a required transfer, the entire request fails.</p>');
     if (kind==="lock") fields.innerHTML=`<p class="danger-note">A permanent lock cannot be undone. A vesting schedule cannot be shortened. Locking affects the position even if the NFT changes hands.</p>
       ${field("Permanent lock, liquidity units","vForever","0",true)}
       ${pos.locked?"<p>One vesting schedule is already active.</p>":choice("vVest","Add a vesting schedule")+`<div class="v-stack" id="vVesting" hidden>
@@ -302,10 +306,16 @@ export function setupV2(io) {
         expect(liquidity>0n && liquidity<=pos.available,"Choose an amount within your unlocked liquidity.");
         const q=v2.quoteRemove(p,liquidity);
         expect(q.grossA || q.grossB,"This amount returns no tokens.");
-        const minA=atLeast(q.grossA,io.slip),minB=atLeast(q.grossB,io.slip);
+        const minA=withdrawalFloor(q.grossA,p.infoA.fee,io.slip);
+        const minB=withdrawalFloor(q.grossB,p.infoB.fee,io.slip);
         data={...data,liquidity,minA,minB};
         details=fact("Liquidity to burn",String(liquidity))+both("Gross withdrawal",p,q.grossA,q.grossB)+
           both("Gross minimums",p,minA,minB)+both("Estimated after token fees",p,q.netA,q.netB);
+        if(p.infoA.fee || p.infoB.fee) {
+          details+=both("At minimums with current fees",p,minA-transferFee(minA,p.infoA.fee),minB-transferFee(minB,p.infoB.fee));
+        }
+        if(liquidity===p.liquidity)
+          details+='<p class="danger-note">This removes the last liquidity. This pool cannot accept new deposits afterward.</p>';
         consent="I understand the minimums apply before token fees.";
       } else if (kind==="claim") {
         expect(pos.claimA || pos.claimB,"No fees are available to claim.");
