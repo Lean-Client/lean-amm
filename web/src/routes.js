@@ -74,6 +74,16 @@ export function jupiterRoute(raw, request, pair, started) {
   return route;
 }
 
+// Retain the checked Jupiter plan when a caller requires a stricter floor.
+// No extra slippage is applied after the floor is bound into the instruction.
+export function tightenJupiterMinimum(quote, min) {
+  const plan=details.get(quote);
+  check(plan && typeof min==="bigint" && min>=quote.min && min<=quote.out);
+  const constrained=Object.freeze({...quote,min});
+  details.set(constrained,plan);
+  return constrained;
+}
+
 // Only one active request. A response to an earlier amount, slippage,
 // network or pair can never replace the route on the current card.
 export function createJupiter(render) {

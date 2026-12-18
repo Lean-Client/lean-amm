@@ -19,7 +19,7 @@ const daily = [0,12,5,20,65,6,32].map((ammUsd,i) => {
 const asset = { mint:SOL, symbol:"SOL", decimals:9, ammRaw:"1400000000", launchRaw:"580000000",
   totalRaw:"1980000000", priceUsd:100, usd:198, claimableRaw:"1100000000" };
 const automation = {checkedAt:time,nextCheckAt:"2026-12-18T12:15:00Z",action:"impact",
-  impactPct:3.86,availableRaw:"225100001",liquidityRaw:"150000000"};
+  impactPct:10.86,availableRaw:"5225100001",liquidityRaw:"150000000"};
 const data = { asOf:time, pricedAt:time, totalUsd:198, ammUsd:140, launchUsd:58, claimableUsd:110,
   daily, automation, coverage:{from:daily[0].date,swaps:1000,settled:1}, unpricedMints:[LEAN],
   tokens:[asset, {...asset,mint:LEAN,priceUsd:null,usd:null,decimals:6,claimableRaw:null}],
@@ -75,13 +75,16 @@ try {
   assert.equal(await text("rvBought"), "100.25");
   assert.equal(await text("rvHeld"), "110.25");
   assert.equal(await text("rvAutoState"), "Skipped");
-  assert.match(await text("rvAutoResult"), /3\.86%, above the 3%/);
+  assert.match(await text("rvAutoResult"), /impact or slippage.*10\.86%/);
   assert.match(await text("rvAutoTimes"), /Last check Dec 18, 12:00 UTC/);
   assert.match(await text("rvAutoTimes"), /Next check around 12:15 UTC/);
-  assert.equal(await text("rvAvailable"), "0.2251 SOL");
-  assert.equal(await page.locator("#rvAvailable").getAttribute("title"),"0.225100001 SOL");
+  assert.equal(await text("rvAvailable"), "5.2251 SOL");
+  assert.equal(await page.locator("#rvAvailable").getAttribute("title"),"5.225100001 SOL");
   assert.equal(await text("rvReserved"), "0.15 SOL");
-  assert.match(await page.locator(".rv-rules").textContent(), /0\.1 SOL.*1 SOL.*24 hours.*3%.*0\.5%/);
+  const rules = await page.locator(".rv-rules").textContent();
+  assert.match(rules, /more than 5 SOL.*operating buffer.*one order.*full budget less fees/);
+  assert.match(rules, /impact and slippage combined.*at most 10%.*SOL\/LEAN reference/);
+  assert.doesNotMatch(rules, /hour|daily|per trade|0\.1 SOL|0\.5%|3%/);
   assert.match(await text("rvPricing"), /1 unpriced mint/);
   assert.equal(await page.locator("#rvChart button").count(), 7);
   assert.equal(await page.locator("#rvWallet").getAttribute("href"), "https://solscan.io/account/"+wallet);
@@ -106,13 +109,23 @@ try {
   assert.equal(await page.locator("#rvRecords a").first().getAttribute("href"), "/presales/"+wallet);
 
   for (const [action,expected] of Object.entries({bought:/LEAN purchase/,price:/market prices/,
-    cooldown:/24-hour limit/,route:/swap route/,paused:/paused/,funds:/reserves/,checking:/no result/})) {
+    cooldown:/previous buyback policy/,route:/swap route/,paused:/paused/,funds:/exceed 5 SOL/,checking:/no result/})) {
     snapshot = {...data, automation:{...automation,action,impactPct:null,availableRaw:"0"}};
     await show();
     assert.match(await text("rvAutoResult"), expected);
     assert.equal(await text("rvAvailable"), "0 SOL");
     if (action === "bought") assert.equal(await text("rvAutoState"),"Bought");
   }
+  snapshot = {...data,automation:{...automation,action:"funds",availableRaw:"5000000000"}};
+  await show();
+  assert.equal(await text("rvAvailable"),"5 SOL");
+  assert.equal(await text("rvAutoState"),"Waiting");
+  assert.match(await text("rvAutoResult"),/exceed 5 SOL/);
+  snapshot = {...data,automation:{...automation,impactPct:3.86,availableRaw:"5000000001"}};
+  await show();
+  assert.equal(await text("rvAvailable"),"5.000000001 SOL");
+  assert.match(await text("rvAutoResult"),/3\.86%/);
+  assert.doesNotMatch(await text("rvAutoResult"),/above|3% limit/);
   snapshot = {...data,automation:{...automation,checkedAt:"2026-12-18T11:16:00Z",nextCheckAt:time}};
   await show();
   assert.equal(await text("rvAutoState"),"Skipped");
@@ -122,7 +135,7 @@ try {
   assert.equal(await text("rvAutoState"),"Stale");
   assert.match(await text("rvAutoTimes"), /45 minutes/);
   assert.doesNotMatch(await text("rvAutoTimes"), /Next check/);
-  assert.match(await text("rvAutoResult"), /skipped.*3\.86%/);
+  assert.match(await text("rvAutoResult"), /skipped.*10\.86%/);
   await screen("revenue-stale", 775);
   snapshot = {...data,automation:null};
   await show();
@@ -175,7 +188,7 @@ try {
   assert.match(await text("rvAutoTimes"), /Next check pending/);
   await page.clock.fastForward(30*60*1000);
   assert.equal(await text("rvAutoState"), "Stale");
-  assert.equal(await text("rvAvailable"), "0.2251 SOL");
+  assert.equal(await text("rvAvailable"), "5.2251 SOL");
   assert.match(await text("rvAutoTimes"), /Dec 18, 12:00 UTC/);
   assert.equal(reads,before+1);
   assert.deepEqual(errors,[]);

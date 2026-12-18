@@ -77,18 +77,17 @@ function automation() {
   const impact = status?.impactPct;
   const reasons = {
     bought: "The last check resulted in a LEAN purchase.",
-    impact: Number.isFinite(impact) && impact >= 3.0001
-      ? "Estimated price impact was " + impact.toLocaleString("en-US",{maximumFractionDigits:4}) + "%, above the 3% limit."
-      : "The quote failed the price impact or slippage check.",
+    impact: "The quote failed the impact or slippage check." + (Number.isFinite(impact)
+      ? " Estimated price impact was " + impact.toLocaleString("en-US",{maximumFractionDigits:4}) + "%." : ""),
     price: "The quote could not be verified against market prices.",
-    cooldown: "The one-hour wait or the 24-hour limit prevented a buy.",
+    cooldown: "A limit under the previous buyback policy prevented this trade.",
     route: "No eligible swap route was available.",
     paused: "Buybacks were paused at the last check.",
-    funds: "Too little SOL was available after reserves and costs.",
+    funds: "Waiting for the available buyback budget to exceed 5 SOL.",
     checking: "The latest check has no result yet."
   };
   const action = known && Object.hasOwn(reasons, status.action) ? status.action : null;
-  const label = action === "bought" ? "Bought" : action === "paused" ? "Paused"
+  const label = action === "bought" ? "Bought" : action === "paused" ? "Paused" : action === "funds" ? "Waiting"
     : action === "checking" ? "Checking" : action ? "Skipped" : "Unavailable";
   set("rvAutoState", stale ? "Stale" : label);
   $("rvAutoState").dataset.tone = stale || action === "paused" ? "warn" : action === "bought" ? "buy" : "";
@@ -96,7 +95,9 @@ function automation() {
   set("rvAutoResult", stale && label === "Skipped" ? "Last buy skipped. " + result : result);
 
   for (const [id, raw] of [["rvAvailable",status?.availableRaw], ["rvReserved",status?.liquidityRaw]]) {
-    const amount = known ? units(raw, 9) : "—";
+    let amount = known ? units(raw, 9) : "—";
+    // Even one lamport above the threshold must be visible.
+    if (id === "rvAvailable" && amount === "5") amount = units(raw, 9, 9);
     $(id).innerHTML = amount === "—" ? amount : esc(amount) + " <small>SOL</small>";
     $(id).title = amount === "—" ? "" : units(raw, 9, 9) + " SOL";
   }

@@ -3,7 +3,7 @@ import {readFileSync,openSync,closeSync,fsyncSync,renameSync,writeFileSync} from
 import {dirname} from "node:path";
 import {purchase,reserve} from "../web/treasury/buybacks.mjs";
 import {WSOL} from "../web/treasury/claims.mjs";
-import {FLOOR,MAX_BUY,MAX_DAY,DAY} from "../web/treasury/order.mjs";
+import {nextBuy,BUY_FEE} from "../web/treasury/order.mjs";
 
 export function ensure(condition,code){
   if(!condition)throw new PolicyError(code);
@@ -49,12 +49,12 @@ export const liquidity=state=>state.events.reduce((n,e)=>
 export const available=state=>state.sales.reduce((n,r)=>n+BigInt(r.raw),0n)+
   state.events.reduce((n,e)=>n+BigInt(e.delta),0n)-liquidity(state);
 export const buys=state=>state.events.filter(e=>e.kind==="buy" && e.ok);
-export function limits(state,balance,amount,now) {
-  const recent=buys(state).filter(t=>Date.parse(t.at)>now-DAY-120000);
-  ensure(!state.pending && amount>0n && amount<=MAX_BUY &&
-    recent.every(t=>Date.parse(t.at)<=now-3600000) &&
-    recent.reduce((n,t)=>n+BigInt(t.spentRaw),amount)<=MAX_DAY,"cap");
-  ensure(balance>=liquidity(state)+FLOOR+amount+5000000n && available(state)>=amount+5000000n,"funding");
+export function funds(state,balance) {
+  return {verified:available(state),balance:balance-liquidity(state)};
+}
+export function limits(state,balance,amount) {
+  ensure(!state.pending && !state.pause && amount>0n &&
+    amount===nextBuy(funds(state,balance)),"funding");
 }
 
 export function settle(state,tx) {
@@ -70,7 +70,7 @@ export function settle(state,tx) {
   if(!ok) ensure(delta===-fee,"failed-debit");
   else if(p.kind==="buy"){
     const trade=purchase(tx);
-    ensure(trade && trade.spentRaw===p.raw && BigInt(trade.leanRaw)>=BigInt(p.min),"bad-trade");
+    ensure(fee===BUY_FEE && delta===-BigInt(p.raw)-fee && trade && trade.spentRaw===p.raw && BigInt(trade.leanRaw)>=BigInt(p.min),"bad-trade");
     Object.assign(row,trade);
   }else if(p.kind==="sweep"){
     ensure(delta+fee>=0n && meta.postBalances[1]===0 && meta.preBalances[1]===0 &&

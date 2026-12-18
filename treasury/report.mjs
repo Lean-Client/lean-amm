@@ -14,7 +14,9 @@ async function post(){
     funds+=BigInt(e.delta);
     if(e.ok && e.kind==="sweep")liquid+=(BigInt(e.raw)+1n)/2n;
   }
-  const max=funds-liquid-20000000n;
+  const ledger=funds-liquid-20000000n;
+  const recorded=[...result.matchAll(/^spendable-lamports (\d+)$/gm)].at(-1);
+  const max=recorded && BigInt(recorded[1])<ledger?BigInt(recorded[1]):ledger;
   const action=d.pending || d.pause || /^(stopped|worker failed)/m.test(result)?"paused":
     /^finalized buy /m.test(result)?"bought":/^buy skipped impact/m.test(result)?"impact":
     /^buy skipped price/m.test(result)?"price":/^buy skipped /m.test(result)?"route":

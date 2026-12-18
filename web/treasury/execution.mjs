@@ -4,7 +4,7 @@ import {TOKEN} from "../src/amm.js";
 import {V2_GENESIS,V2_PROGRAM} from "../src/v2deployment.js";
 import {reserve,wrapped,holding} from "./buybacks.mjs";
 import {buildReserveSweep,buildClaimTransaction,CLAIM_OWNER,WSOL,USDC,LEAN,RTM,FEELESS} from "./claims.mjs";
-import {FLOOR} from "./order.mjs";
+import {BUY_FEE,FLOOR} from "./order.mjs";
 
 const check=ok=>{if(!ok)throw Error("Transaction outside collection policy")};
 export function connect(url){
@@ -74,7 +74,7 @@ export async function preflight(c,plan) {
     accounts:{encoding:"base64",addresses:addresses.map(String)}});
   check(v.err===null && v.accounts?.length===addresses.length && before[0]?.owner.equals(PublicKey.default));
   const balance=BigInt(v.accounts[0].lamports), delta=balance-BigInt(before[0].lamports);
-  check(balance>=FLOOR && BigInt(before[0].lamports)>=FLOOR+5000000n);
+  check(balance>=FLOOR && BigInt(before[0].lamports)>=FLOOR);
   const tokenDelta=i=>BigInt(Buffer.from(v.accounts[i].data[0],"base64").readBigUInt64LE(64))-
     (before[i]?.data.readBigUInt64LE(64)??0n);
   if(kind==="sweep"){
@@ -85,6 +85,6 @@ export async function preflight(c,plan) {
     check(rent>=0n && rent<=3000000n && delta===-5000n-rent && tokenDelta(1)>=BigInt(plan.raw));
   }
   else check(kind==="buy" && !before[1] && !v.accounts[1]?.lamports &&
-    delta<=-BigInt(plan.raw)-5000n && delta>=-BigInt(plan.raw)-5000000n && tokenDelta(2)>=BigInt(plan.min));
+    before[2] && delta===-BigInt(plan.raw)-BUY_FEE && tokenDelta(2)>=BigInt(plan.min));
   return BigInt(before[0].lamports);
 }

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { AddressLookupTableProgram, PublicKey, SystemProgram, TransactionMessage, Transaction, TransactionInstruction, ComputeBudgetProgram } from "@solana/web3.js";
 import { address,owner } from "./accounts.mjs";
 import { TOKEN, TOKEN_2022, WSOL, ataOf, createAtaIx } from "../src/amm.js";
-import { jupiterRoute, buildJupiter, verifyJupiter, createJupiter, viaStakeV2, buildStakeV2 } from "../src/routes.js";
+import { tightenJupiterMinimum, jupiterRoute, buildJupiter, verifyJupiter, createJupiter, viaStakeV2, buildStakeV2 } from "../src/routes.js";
 import { packet, PLACEHOLDER, JUPITER, decodeRoute, readTables } from "../src/routePacket.js";
 import { jupiterPacket } from "../src/routeRelay.js";
 import { V2_GENESIS, V2_PROGRAM } from "../src/v2deployment.js";
@@ -99,6 +99,19 @@ for(const edit of [{space:1},{owner:from},{executable:true},{lamports:1},{data:[
   await assert.rejects(buildJupiter(closeResult({...closed,...edit}),payer,q,20000));
 }
 await assert.rejects(buildJupiter(closeResult(closed,-1),payer,q,20000));
+// Treasury can raise the minimum, never lower it or extend the quote lifetime.
+assert.throws(()=>tightenJupiterMinimum(best,min-1n));
+assert.throws(()=>tightenJupiterMinimum(best,out+1n));
+const stronger=tightenJupiterMinimum(best,min+1n);
+assert.equal(stronger.expires,best.expires);
+const strict={...q,best:stronger,min:stronger.min};
+await assert.rejects(buildJupiter(connection,payer,strict,20000));
+receipt=min+1n;
+const constrained=await buildJupiter(connection,payer,strict,20000);
+const order=TransactionMessage.decompile(constrained.tx.message).instructions.find(x=>x.programId.equals(JUPITER));
+assert.equal(decodeRoute(order,payer).out,min+1n);
+assert.equal(decodeRoute(order,payer).slip,0);
+receipt=min;
 const built=await buildJupiter(connection,payer,q,20000);
 assert.equal(built.tx,simulated);
 const bytes = tx => Buffer.from(tx.serialize()).toString("base64");

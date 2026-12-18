@@ -5,9 +5,9 @@ import {setTimeout as delay} from "node:timers/promises";
 import {reserve,readBuybacks} from "../web/treasury/buybacks.mjs";
 import {CLAIM_OWNER,WSOL,USDC,LEAN,RTM,FEELESS,inspectClaims} from "../web/treasury/claims.mjs";
 import {INITIAL_PAYMENTS,loadRevenue,verifyLaunchPayments} from "../web/treasury/revenue.mjs";
-import {nextBuy,makeBuy,FLOOR} from "../web/treasury/order.mjs";
+import {nextBuy,spendable,makeBuy,FLOOR} from "../web/treasury/order.mjs";
 import {connect,signer,verifySignatures,checkNetwork,planClaim,preflight} from "../web/treasury/execution.mjs";
-import {available,liquidity,buys,credit,digest,empty,ensure,limits,load,PolicyError,save,settle} from "./ledger.mjs";
+import {available,liquidity,funds,buys,credit,digest,empty,ensure,limits,load,PolicyError,save,settle} from "./ledger.mjs";
 
 process.umask(0o077);
 console.error=console.warn=()=>{};
@@ -83,9 +83,11 @@ async function main(){
   async function pay(plan) {
     ensure(!state.pending && !state.pause,"pending");
     const balance=await retry(()=>preflight(c,plan));
-    const now=Date.now();
-    if(plan.kind==="buy")limits(state,balance,BigInt(plan.raw),now);
-    else ensure(balance>=liquidity(state)+FLOOR+5000000n && available(state)>=5000000n,"reserve");
+    if(plan.kind==="buy")limits(state,balance,BigInt(plan.raw));
+    else {
+      const cost=plan.kind==="sweep"?0n:plan.rentCap;
+      ensure(balance>=liquidity(state)+FLOOR+cost && available(state)>=FLOOR+cost,"reserve");
+    }
     ensure(await c.getBlockHeight("confirmed")<plan.lifetime.lastValidBlockHeight-30,"expiry");
     plan.beforeSign();
     if(!live){
@@ -148,18 +150,17 @@ async function main(){
     if(++count>12)break;
     if(row.mint!==WSOL && state.events.some(e=>e.pool===row.pool && e.mint===row.mint &&
       Date.parse(e.at)>Date.now()-86400000))continue;
+    const rentCap=row.needsAta?3005000n:5000n;
+    if(row.mint!==WSOL && spendable(funds(state,BigInt(await c.getBalance(reserve,"finalized"))))<rentCap)continue;
     const plan=await retry(()=>planClaim(c,row));
-    await pay({...plan,vault:row.vault});
+    await pay({...plan,vault:row.vault,rentCap});
     if(!live)await delay(450);
   }
   print("liquidity-reserved-lamports",liquidity(state));
-  const amount=nextBuy({verified:available(state),balance:BigInt(await c.getBalance(reserve,"finalized"))-liquidity(state),
-    trades:buys(state),now:Date.now()});
-  if(!amount){
-    const headroom=BigInt(await c.getBalance(reserve,"finalized"))-liquidity(state)-FLOOR;
-    print(headroom<15000000n || available(state)<15000000n?"reserve floor":"no eligible buy");
-    return;
-  }
+  const budget=funds(state,BigInt(await c.getBalance(reserve,"finalized")));
+  print("spendable-lamports",spendable(budget));
+  const amount=nextBuy(budget);
+  if(!amount){print("reserve floor");return}
   let b;
   try{b=await makeBuy(c,amount,impact=>print("impact-pct",(100*impact).toFixed(4)))}catch(e){
     const allowed=["impact","price age","price deviation","routing","quote service","existing WSOL"];
@@ -167,6 +168,7 @@ async function main(){
     return;
   }
   await pay({...b,kind:"buy",raw:String(amount),min:String(b.quote.min),mint:WSOL});
+  if(live)print("spendable-lamports",spendable(funds(state,BigInt(await c.getBalance(reserve,"finalized")))));
 }
 main().catch(e=>{
   print("stopped",e instanceof PolicyError?e.message:"validation or provider failure");
