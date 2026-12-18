@@ -11,17 +11,14 @@ instruction words. The proofs say something of a deployed program only when its 
 matched mainnet's `AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E`, whose verified build is at commit 99d1f2d; an
 upgrade changes that, so re-run it.) For every run of it that
 succeeds, from any machine state `s` to `s'`: the input was parsed without changing anything, the instruction
-byte was 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and each instruction was meant
-to satisfy its `…Done` property.
+byte was 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a curve), and the proof records the accounts reached by that instruction.
 
-**What is not yet proven.** As stated, the `…Done` theorems (`entrypoint_ok` and the `swap_ok`, `deposit_ok`,
-`withdraw_ok`, `openPool_ok`, `openCurve_ok` it is built from) hold of every outcome: they pick the accounts with
-`∃` and then say `…Layout → …Done`, and accounts that break the layout make that true whatever `s'` is. So the
-bullets below say what they are meant to prove, not what is proven of a whole instruction. What each step function
-computes (`LeanAmm/Verify.lean`: a swap's new reserves never have a lower product, a deposit pays for its shares, a
-withdrawal is paid no more than its shares are worth) is proven; that each whole instruction moves exactly those
-amounts between the right accounts is tested, not proven. Restating these theorems over the accounts the input
-walk gives (`∀`, tied to the walk from `0x400000008`) is open work.
+**Account selection and assumptions.** Each branch includes the walk equations independently of its layout
+premises. `DistinctWalk.unique` fixes the full-account prefix from the first cursor and account count.
+`TokenSlots` records the two raw cursor steps and their duplicate resolution. A swap records its last raw slot
+directly. A curve also records the creator walk from the state and cursor returned by `openCore`.
+The following conclusions depend on the loader, token and program assumptions below for those accounts.
+Deriving every layout premise from the loader's serialization remains separate work.
 
 * `OpenDone`: the pool records exactly the accounts given; its vaults are of their mints, owned by its authority,
   empty; the authority is the pool's own address; nothing else changes but the record and the stack.
@@ -83,7 +80,7 @@ runtime itself (assumed through the hypotheses above). lean-svm's compiler is no
 relates the build's bytes to this source, on the inputs `AmmIx` lists and under three assumptions about how the
 runtime handles calls (`AmmSpec/Amm/AmmFinal.lean`), and `AmmProofs.Deployed.bytecode_succeeds` concludes that a run
 of the build that exits with 0 is a successful run of the source with the same account bytes. `bytecode_ok` adds
-`EntrypointDone`, which as stated says nothing about funds (above).
+`EntrypointDone`, including the account equations and the conditional postconditions above.
 
 Every theorem here rests on Lean's three standard axioms only (`propext`, `Classical.choice`, `Quot.sound`).
 -/
@@ -116,15 +113,13 @@ theorem entrypoint_op {input : Ptr} {s s' : SvmState} {u : Unit} (h : entrypoint
           · rename_i e; simp at e; subst e; decide
           · cases h5
 
-/-- What a successful run of `entrypoint input` from `s` to `s'` was meant to have done: it parsed its input without
-changing anything, its instruction byte is 0 (open a pool), 1 (deposit), 2 (swap), 3 (withdraw) or 4 (open a
-curve), and, for some accounts, if they lie as the loader puts accounts, that instruction did what its `…Done`
-property says. Accounts that do not lie so make the last part true whatever `s'` is: as stated, it says nothing of
-the outcome (see the module doc). -/
+/-- Parsing and account selection for the executed instruction, followed by its
+postcondition under the stated layout and mint assumptions for those accounts. -/
 def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
   ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
     ((s.readU8 ix.ptr = 0 ∧
       ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+        OpenWalk s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 ∧
         (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
         (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
           OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ix.ptr true)) ∨
@@ -133,21 +128,26 @@ def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
         key s (l.pool + 40) = key s progId ∧
         key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
         key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+        LiquidityWalk s l progA0 progB0 ∧
         (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
           DepositDone s s' l ix.ptr)) ∨
     (s.readU8 ix.ptr = 2 ∧
       ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
-        SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+        SwapWalk s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 ∧
+        (SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
         MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
-        SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) ∨
+        SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr)) ∨
     (s.readU8 ix.ptr = 3 ∧
       ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
         key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
         key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+        LiquidityWalk s l progA0 progB0 ∧
         (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
           WithdrawDone s s' l ix.ptr)) ∨
     (s.readU8 ix.ptr = 4 ∧
       ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+        CurveCoreWalk s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 ∧
+        CreatorWalk s a0 progId ix.ptr creator creatorA ∧
         (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
         (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ix.ptr →
           CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
@@ -155,8 +155,7 @@ def EntrypointDone (input : Ptr) (s s' : SvmState) : Prop :=
 
 /-- **Every successful run of the AMM's source (`LeanAmm.entrypoint`).** Under the handler specs (see the module doc), the run parsed its
 input without changing anything, and its instruction is an opening, a deposit, a swap, a withdrawal or a curve
-opening (`EntrypointDone`). As stated, `EntrypointDone`'s `…Done` part holds of every outcome (the accounts are
-chosen by `∃`: see the module doc), so it does not yet say what the instruction did. -/
+opening. The walk and conditional funds properties are recorded in `EntrypointDone`. -/
 theorem entrypoint_ok {input : Ptr} {s s' : SvmState} {u : Unit}
     (hT1 : TransferCheckedSpecFor MintHarmless s.cpiHandler tokenProgramKey)
     (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)

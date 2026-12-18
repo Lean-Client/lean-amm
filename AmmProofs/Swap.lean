@@ -29,10 +29,8 @@ that the pool's two mints are such mints (`MintOk`, as `checkMint` checked when 
 stack and 10,336 bytes apart in order, as the loader lays them out; the token accounts' data within 10 MiB).
 `entrypoint_swap` lifts it to the program's entrypoint.
 
-**As stated, the final theorems do not yet prove this.** `swap_ok` and `entrypoint_swap` pick the accounts
-with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
-proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
-walk) is open work (`AmmProofs/Summary.lean`).
+The account walk is part of the conclusion. The loader and mint conditions apply to
+the cursors reached by the program on this input.
 -/
 
 namespace AmmProofs
@@ -69,6 +67,33 @@ macro "fr_omega" : tactic => `(tactic| (simp only [Outside, ne_eq, ← UInt64.to
 def Spaced : List AccountView → Prop
   | a :: b :: l => a.toNat + 10336 ≤ b.toNat ∧ Spaced (b :: l)
   | _ => True
+
+/-- Consecutive full accounts as read by the program, before any writes. -/
+def DistinctWalk (s : SvmState) (prev : AccountView) : List AccountView → Prop
+  | [] => True
+  | a :: rest => nextDistinct prev s = .ok a s ∧ DistinctWalk s a rest
+
+/-- A fixed starting cursor determines every account in a walk of a given length. -/
+theorem DistinctWalk.unique {s : SvmState} {a : AccountView} {xs ys : List AccountView}
+    (hx : DistinctWalk s a xs) (hy : DistinctWalk s a ys) (hlen : xs.length = ys.length) :
+    xs = ys := by
+  induction xs generalizing a ys with
+  | nil => cases ys <;> simp_all
+  | cons x xs ih =>
+    cases ys with
+    | nil => simp at hlen
+    | cons y ys =>
+      obtain ⟨h1, hx⟩ := hx
+      obtain ⟨h2, hy⟩ := hy
+      rw [h1] at h2
+      cases h2
+      exact congrArg (List.cons x) (ih hx hy (by simpa using hlen))
+
+/-- The final slot may be a duplicate. Record the raw cursor used by the layout. -/
+def SwapWalk (s : SvmState) (user pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 :
+    AccountView) : Prop :=
+  DistinctWalk s user [pool, auth, mintIn, mintOut, vaultIn, vaultOut, userIn, userOut, progIn] ∧
+  AccountView.nextCursor progIn s = .ok progOut0 s
 
 /-- Where the loader put a swap's eleven accounts (as the program walks them: user, pool, authority, mints in
 and out, vaults in and out, the user's token accounts in and out, the token program of the input side, and
@@ -132,24 +157,25 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
     (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : swap a0 progId ixPtr ixLen s = .ok u s') :
     ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
-      SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+      SwapWalk s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 ∧
+      (SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
       MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
-      SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ixPtr := by
+      SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ixPtr) := by
   unfold swap at h
   dsimp only at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd0⟩ := requireNonDup_ok h1; rw [hs] at h
-  obtain ⟨pool, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd1⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨auth, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd2⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintIn, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd3⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintOut, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd4⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultIn, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd5⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultOut, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd6⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨userIn, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd7⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨userOut, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd8⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨progIn, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hnd9⟩ := nextDistinct_ok h1; rw [hs] at h
+  obtain ⟨pool, s1, step1, h⟩ := bind_ok h; obtain ⟨hs, hnd1⟩ := nextDistinct_ok step1; rw [hs] at step1 h
+  obtain ⟨auth, s1, step2, h⟩ := bind_ok h; obtain ⟨hs, hnd2⟩ := nextDistinct_ok step2; rw [hs] at step2 h
+  obtain ⟨mintIn, s1, step3, h⟩ := bind_ok h; obtain ⟨hs, hnd3⟩ := nextDistinct_ok step3; rw [hs] at step3 h
+  obtain ⟨mintOut, s1, step4, h⟩ := bind_ok h; obtain ⟨hs, hnd4⟩ := nextDistinct_ok step4; rw [hs] at step4 h
+  obtain ⟨vaultIn, s1, step5, h⟩ := bind_ok h; obtain ⟨hs, hnd5⟩ := nextDistinct_ok step5; rw [hs] at step5 h
+  obtain ⟨vaultOut, s1, step6, h⟩ := bind_ok h; obtain ⟨hs, hnd6⟩ := nextDistinct_ok step6; rw [hs] at step6 h
+  obtain ⟨userIn, s1, step7, h⟩ := bind_ok h; obtain ⟨hs, hnd7⟩ := nextDistinct_ok step7; rw [hs] at step7 h
+  obtain ⟨userOut, s1, step8, h⟩ := bind_ok h; obtain ⟨hs, hnd8⟩ := nextDistinct_ok step8; rw [hs] at step8 h
+  obtain ⟨progIn, s1, step9, h⟩ := bind_ok h; obtain ⟨hs, hnd9⟩ := nextDistinct_ok step9; rw [hs] at step9 h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hkIn, hs⟩ := checkTokenOr2022Prog_ok h1; rw [hs] at h
-  obtain ⟨progOut0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
+  obtain ⟨progOut0, s1, step10, h⟩ := bind_ok h; have hs := nextCursor_ok step10; rw [hs] at step10 h
   obtain ⟨progOut, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpo⟩ := tokenProgramAt_ok h1; rw [hs] at h
   obtain ⟨sig, s1, h1, h⟩ := bind_ok h
   rw [show AccountView.isSigner a0 s = .ok (s.readU8 (a0 + 1) != 0) s from rfl] at h1
@@ -182,7 +208,9 @@ theorem swap_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmStat
   obtain ⟨_, s2, ht1, h⟩ := bind_ok h
   obtain ⟨_, s3, ht2, h⟩ := bind_ok h
   obtain ⟨_, s4, hw1, h⟩ := bind_ok h
-  refine ⟨pool, auth, mintIn, mintOut, vaultIn, vaultOut, userIn, userOut, progIn, progOut0, fun hl hMI hMO => ?_⟩
+  refine ⟨pool, auth, mintIn, mintOut, vaultIn, vaultOut, userIn, userOut, progIn, progOut0,
+    ⟨⟨step1, step2, step3, step4, step5, step6, step7, step8, step9, trivial⟩, step10⟩, fun hl hMI hMO => ?_⟩
+  clear step1 step2 step3 step4 step5 step6 step7 step8 step9 step10
   obtain ⟨hsp, hab, hspc, hm1, hm2, hm3, hm4⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Au, Ap, Aa, Ami, Amo, Avi, Avo, Aui, Auo, Api, Apz⟩ := hab
@@ -355,9 +383,10 @@ theorem entrypoint_swap {input : Ptr} {s s' : SvmState} {u : Unit}
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       (s.readU8 ix.ptr = 2 →
         ∃ pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 : AccountView,
-          SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
+          SwapWalk s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 ∧
+          (SwapLayout s a0 pool auth mintIn mintOut vaultIn vaultOut userIn userOut progIn progOut0 →
           MintOk s mintIn mintOut → MintOk s mintOut vaultIn →
-          SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr) := by
+          SwapDone s s' a0 pool auth vaultIn vaultOut userIn userOut progId ix.ptr)) := by
   unfold entrypoint at h
   obtain ⟨⟨n, a0, ix, progId⟩, s1, h1, h2⟩ := bind_ok h
   have hs := parseIxOnly_ok h1; rw [hs] at h1 h2

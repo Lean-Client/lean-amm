@@ -15,10 +15,9 @@ a failed call), so code 0 means the source succeeded. Proven here by walking the
 every function it calls (`NZ`, `nz_basic`).
 
 `bytecode_ok` adds `entrypoint_ok`'s conclusion, `EntrypointDone`, under the token and System programs' specs
-(`AmmProofs/Summary.lean`). It does not yet say which funds move: `EntrypointDone` picks the accounts with `∃`, and
-accounts that break the layout make each `…Layout → …Done` true, so as written it holds of every final state.
-Restating the `…Done` theorems over the accounts the input walk gives is open work. Its token spec
-(`Kit.TransferCheckedSpecFor`) is also not met by the real SPL Token program, which accepts transfers signed by a
+(`AmmProofs/Summary.lean`). This identifies the walked accounts. The funds statements additionally need
+the layout and mint conditions for those accounts. The token spec
+(`Kit.TransferCheckedSpecFor`) is not met by the real SPL Token program, which accepts transfers signed by a
 delegate and from an account to itself, and moves lamports for native accounts (the kit's Kit/Token.lean).
 
 A deployed program is covered when its bytes are this build's (`make onchain PROGRAM=<address>`).
@@ -240,9 +239,8 @@ theorem bytecode_succeeds {env env' : SvmState} {fuel : Nat}
 
 open Spec Spec.Amm Kit LeanSVM.CPI in
 /-- **A run of the build that exits with 0 is a successful run of the source with the same account bytes**
-(`bytecode_succeeds`), **and that run satisfies `EntrypointDone`**. As written, `EntrypointDone` holds of every final
-state (it picks the accounts with `∃`: see the module doc), so this says no more about funds than
-`bytecode_succeeds`; and its token specs are not met by the real SPL Token program in every case. -/
+(`bytecode_succeeds`), **and that run satisfies `EntrypointDone`**. The funds conclusions require the
+stated layout and mint conditions. The token specs exclude some real SPL Token behavior. -/
 theorem bytecode_ok {env env' : SvmState} {fuel : Nat}
     (hl : Loaded Built.lean_amm env) (hix : AmmIx env)
     (hH : CpiSeesContents env.cpiHandler) (hL : CpiLensBounded env.cpiHandler) (hK : CpiKeepsLens env.cpiHandler)

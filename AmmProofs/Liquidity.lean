@@ -10,15 +10,26 @@ under the token programs' specs (`TransferCheckedSpecFor MintHarmless` for SPL T
 and `BurnSpec` for the LP token, which is an SPL Token mint) and given that the pool's mints are harmless
 (`MintOk`), what the instruction did, in the style of `swap_ok`.
 
-**As stated, the final theorems do not yet prove this.** `deposit_ok` and `withdraw_ok` pick the accounts
-with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
-proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
-walk) is open work (`AmmProofs/Summary.lean`).
+The account walk is part of the conclusion. The loader and mint conditions apply to
+the cursors reached by the program on this input.
 -/
 
 namespace AmmProofs
 
 open LeanSVM LeanSVM.CPI Kit LeanAmm
+
+/-- Two token-program slots. Keep the physical cursors separate from the accounts
+resolved by duplicate markers, since the layout concerns the physical cursors. -/
+def TokenSlots (s : SvmState) (i : UInt8) (tokenProg progA0 progB0 progA progB : AccountView) : Prop :=
+  AccountView.nextCursor tokenProg s = .ok progA0 s ∧
+  tokenProgramAt progA0 i tokenProg i tokenProg s = .ok progA s ∧
+  AccountView.nextCursor progA0 s = .ok progB0 s ∧
+  tokenProgramAt progB0 i tokenProg (i + 1) progA s = .ok progB s
+
+def LiquidityWalk (s : SvmState) (l : Liquidity) (progA0 progB0 : AccountView) : Prop :=
+  DistinctWalk s l.user [l.pool, l.auth, l.mintA, l.mintB, l.vaultA, l.vaultB, l.userA, l.userB,
+    l.lpMint, l.userLp, l.tokenProg] ∧
+  TokenSlots s 11 l.tokenProg progA0 progB0 l.progA l.progB
 
 /-- What a successful `liquidityAccounts` checked: it changed nothing; the user signed; the pool is this
 program's; the token program is SPL Token; the authority, mints, vaults and LP mint are the ones the pool
@@ -35,25 +46,26 @@ theorem liquidityAccounts_ok {a0 : AccountView} {progId : Ptr} {l : Liquidity} {
     key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧
     (key s (l.progA + 8) = tokenProgramKey ∨ key s (l.progA + 8) = token2022Key) ∧
     (key s (l.progB + 8) = tokenProgramKey ∨ key s (l.progB + 8) = token2022Key) ∧
-    ∃ progA0 progB0 : AccountView, (l.progA = l.tokenProg ∨ l.progA = progA0) ∧
+    ∃ progA0 progB0 : AccountView, LiquidityWalk s l progA0 progB0 ∧
+      (l.progA = l.tokenProg ∨ l.progA = progA0) ∧
       (l.progB = l.tokenProg ∨ l.progB = l.progA ∨ l.progB = progB0) := by
   unfold liquidityAccounts at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := requireNonDup_ok h1; rw [hs] at h
-  obtain ⟨pool, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨auth, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨userA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨userB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨lpMint, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨userLp, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨tokenProg, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨progA0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' h1; rw [hs] at h
-  obtain ⟨progB0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' h1; rw [hs] at h
+  obtain ⟨pool, s1, step1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step1; rw [hs] at step1 h
+  obtain ⟨auth, s1, step2, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step2; rw [hs] at step2 h
+  obtain ⟨mintA, s1, step3, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step3; rw [hs] at step3 h
+  obtain ⟨mintB, s1, step4, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step4; rw [hs] at step4 h
+  obtain ⟨vaultA, s1, step5, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step5; rw [hs] at step5 h
+  obtain ⟨vaultB, s1, step6, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step6; rw [hs] at step6 h
+  obtain ⟨userA, s1, step7, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step7; rw [hs] at step7 h
+  obtain ⟨userB, s1, step8, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step8; rw [hs] at step8 h
+  obtain ⟨lpMint, s1, step9, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step9; rw [hs] at step9 h
+  obtain ⟨userLp, s1, step10, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step10; rw [hs] at step10 h
+  obtain ⟨tokenProg, s1, step11, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step11; rw [hs] at step11 h
+  obtain ⟨progA0, s1, step12, h⟩ := bind_ok h; have hs := nextCursor_ok step12; rw [hs] at step12 h
+  obtain ⟨progA, s1, step13, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' step13; rw [hs] at step13 h
+  obtain ⟨progB0, s1, step14, h⟩ := bind_ok h; have hs := nextCursor_ok step14; rw [hs] at step14 h
+  obtain ⟨progB, s1, step15, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' step15; rw [hs] at step15 h
   obtain ⟨sig, s1, h1, h⟩ := bind_ok h
   rw [show AccountView.isSigner a0 s = .ok (s.readU8 (a0 + 1) != 0) s from rfl] at h1
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
@@ -77,7 +89,9 @@ theorem liquidityAccounts_ok {a0 : AccountView} {progId : Ptr} {l : Liquidity} {
     · exact Or.inl htp
     · exact hkA
     · exact k
-  refine ⟨hs, rfl, by simpa using hsig, hown, htp, r1, r2, r3, r4, r5, r6, hkA, hkB, progA0, progB0, ?_, ?_⟩
+  refine ⟨hs, rfl, by simpa using hsig, hown, htp, r1, r2, r3, r4, r5, r6, hkA, hkB, progA0, progB0,
+    ⟨⟨step1, step2, step3, step4, step5, step6, step7, step8, step9, step10, step11, trivial⟩,
+      ⟨step12, step13, step14, step15⟩⟩, ?_, ?_⟩
   · rcases hpa with e | e | ⟨e, -⟩
     · exact Or.inl e
     · exact Or.inl e
@@ -152,12 +166,13 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
     ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
       key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
       key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+      LiquidityWalk s l progA0 progB0 ∧
       (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
         WithdrawDone s s' l ixPtr) := by
   unfold withdraw at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨l, s1, h1, h⟩ := bind_ok h
-  obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, hpa, hpb⟩ :=
+  obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, walk, hpa, hpb⟩ :=
     liquidityAccounts_ok h1
   rw [hs] at h
   have h := load64_ok h
@@ -179,7 +194,8 @@ theorem withdraw_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
   obtain ⟨_, s4, htB, h⟩ := bind_ok h
   obtain ⟨_, s5, hw1, h⟩ := bind_ok h
   obtain ⟨_, s6, hw2, h⟩ := bind_ok h
-  refine ⟨l, progA0, progB0, hu, hown, rVA, rVB, rLp, rAuth, fun hl hMA hMB => ?_⟩
+  refine ⟨l, progA0, progB0, hu, hown, rVA, rVB, rLp, rAuth, walk, fun hl hMA hMB => ?_⟩
+  clear walk
   obtain ⟨hsp, hab, hspc, hB0, hm1, hm2, hm3, hm4, hm5, hm6⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Au, Ap, Aa, AmA, AmB, AvA, AvB, AuA, AuB, Alp, AuL, Atp, ApA0, ApB0⟩ := hab
@@ -591,15 +607,17 @@ theorem deposit_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmS
       key s (l.pool + 40) = key s progId ∧
       key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
       key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+      LiquidityWalk s l progA0 progB0 ∧
       (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
         DepositDone s s' l ixPtr) := by
   unfold deposit at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨l, s1, h1, h⟩ := bind_ok h
-  obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, hpa, hpb⟩ :=
+  obtain ⟨hs, hu, hsig, hown, htok, rAuth, rMA, rMB, rVA, rVB, rLp, hkA, hkB, progA0, progB0, walk, hpa, hpb⟩ :=
     liquidityAccounts_ok h1
   rw [hs] at h
-  refine ⟨l, progA0, progB0, hu, hu ▸ hsig, hown, rVA, rVB, rLp, rAuth, fun hl hMA hMB => ?_⟩
+  refine ⟨l, progA0, progB0, hu, hu ▸ hsig, hown, rVA, rVB, rLp, rAuth, walk, fun hl hMA hMB => ?_⟩
+  clear walk
   have h := load64_ok h
   have h := load64_ok h
   have h := load64_ok h
@@ -652,6 +670,7 @@ theorem entrypoint_deposit {input : Ptr} {s s' : SvmState} {u : Unit}
           key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+          LiquidityWalk s l progA0 progB0 ∧
           (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
             DepositDone s s' l ix.ptr)) := by
   unfold entrypoint at h
@@ -680,6 +699,7 @@ theorem entrypoint_withdraw {input : Ptr} {s s' : SvmState} {u : Unit}
         ∃ (l : Liquidity) (progA0 progB0 : AccountView), l.user = a0 ∧ key s (l.pool + 40) = key s progId ∧
           key s (l.pool + 88 + offVaultA) = key s (l.vaultA + 8) ∧ key s (l.pool + 88 + offVaultB) = key s (l.vaultB + 8) ∧
           key s (l.pool + 88 + offLpMint) = key s (l.lpMint + 8) ∧ key s (l.pool + 88 + offAuth) = key s (l.auth + 8) ∧
+          LiquidityWalk s l progA0 progB0 ∧
           (LiqLayout s l progA0 progB0 → MintOk s l.mintA l.mintB → MintOk s l.mintB l.vaultA →
             WithdrawDone s s' l ix.ptr)) := by
   unfold entrypoint at h

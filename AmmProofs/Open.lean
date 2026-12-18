@@ -8,10 +8,8 @@ Of `LeanAmm.openCore`, `openPool` and `openCurve` themselves. The checks they ma
 (`checkSystemProg`, `checkVault`, `checkLpMint`) are read-only and give the facts they check; the authority is
 shown to be the pool's own address by the zero-byte `Allocate` it signs for (`Kit.systemAllocateSigned_ok`).
 
-**As stated, the final theorems do not yet prove this.** `openPool_ok` and `openCurve_ok` pick the accounts
-with `∃` and then say `…Layout → …Done`; accounts that break the layout make that true whatever the outcome. The
-proofs do name the accounts the instruction walked; restating the theorems with those accounts (`∀`, tied to the
-walk) is open work (`AmmProofs/Summary.lean`).
+The account walk is part of the conclusion. The loader and mint conditions apply to
+the cursors reached by the program on this input.
 -/
 
 namespace AmmProofs
@@ -97,6 +95,25 @@ theorem checkLpMint_ok {lp tp auth : AccountView} {s s' : SvmState} {u : Unit}
   · have e : lp + ABI.accDataOffset + 36 = lp + 124 := by rw [UInt64.add_assoc]; rfl
     rw [← e]; exact k3
 
+/-- A pool opening walks the LP mint before the system and token programs. -/
+def OpenWalk (s : SvmState) (pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 :
+    AccountView) : Prop :=
+  DistinctWalk s pool [auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg] ∧
+  TokenSlots s 8 tokenProg progA0 progB0 progA progB
+
+/-- A curve opening omits the LP mint. -/
+def CurveCoreWalk (s : SvmState) (pool auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 :
+    AccountView) : Prop :=
+  DistinctWalk s pool [auth, mintA, mintB, vaultA, vaultB, sysProg, tokenProg] ∧
+  TokenSlots s 7 tokenProg progA0 progB0 progA progB
+
+/-- The curve reads the creator accounts after the opening. Use exactly the
+state and final cursor returned by that call, including any writes it made. -/
+def CreatorWalk (s : SvmState) (pool : AccountView) (progId ixPtr : Ptr) (creator creatorA : AccountView) : Prop :=
+  ∃ last mintA vaultA progA auth t,
+    openCore pool progId ixPtr false s = .ok (last, mintA, vaultA, progA, auth) t ∧
+    DistinctWalk t last [creator, creatorA]
+
 /-- Where the loader put a pool opening's accounts: above the stack, which has the 576 bytes the opening (and a
 curve's creator transfer) uses; the full accounts in order and apart (pool, authority, mints, vaults, the LP mint
 if any, the system and token programs, the slot of A's token program), then B's slot. -/
@@ -156,27 +173,28 @@ theorem openCore_ok_lp {pool : AccountView} {progId ixPtr : UInt64} {s s' : SvmS
     (hA0 : AllocateZeroSpec s.cpiHandler)
     (h : openCore pool progId ixPtr true s = .ok r s') :
     ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+      OpenWalk s pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 ∧
       (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
-      
+
       (OpenLayout s pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
         r = (progB0, mintA, vaultA, progA, auth) ∧ OpenDone s s' pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ixPtr
           true) := by
   unfold openCore at h
   simp only [ite_true, ite_false, Bool.false_eq_true] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := requireNonDup_ok h1; rw [hs] at h
-  obtain ⟨auth, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨lpMint, s1, h1, h⟩ := bind_ok h
-  obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨sysProg, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨tokenProg, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨progA0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' h1; rw [hs] at h
-  obtain ⟨progB0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' h1; rw [hs] at h
+  obtain ⟨auth, s1, step1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step1; rw [hs] at step1 h
+  obtain ⟨mintA, s1, step2, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step2; rw [hs] at step2 h
+  obtain ⟨mintB, s1, step3, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step3; rw [hs] at step3 h
+  obtain ⟨vaultA, s1, step4, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step4; rw [hs] at step4 h
+  obtain ⟨vaultB, s1, step5, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step5; rw [hs] at step5 h
+  obtain ⟨lpMint, s1, step6, h⟩ := bind_ok h
+  obtain ⟨hs, -⟩ := nextDistinct_ok step6; rw [hs] at step6 h
+  obtain ⟨sysProg, s1, step7, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step7; rw [hs] at step7 h
+  obtain ⟨tokenProg, s1, step8, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step8; rw [hs] at step8 h
+  obtain ⟨progA0, s1, step9, h⟩ := bind_ok h; have hs := nextCursor_ok step9; rw [hs] at step9 h
+  obtain ⟨progA, s1, step10, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' step10; rw [hs] at step10 h
+  obtain ⟨progB0, s1, step11, h⟩ := bind_ok h; have hs := nextCursor_ok step11; rw [hs] at step11 h
+  obtain ⟨progB, s1, step12, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' step12; rw [hs] at step12 h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   rw [show AccountView.isSigner pool s = .ok (s.readU8 (pool + 1) != 0) s from rfl] at h1
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
@@ -212,9 +230,11 @@ theorem openCore_ok_lp {pool : AccountView} {progId ixPtr : UInt64} {s s' : SvmS
   obtain ⟨_, s2, h1, h⟩ := bind_ok h
   obtain ⟨hs, cL1, cL2, cL3⟩ := checkLpMint_ok h1; rw [hs] at h
   refine ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0,
+    ⟨⟨step1, step2, step3, step4, step5, step6, step7, step8, trivial⟩, ⟨step9, step10, step11, step12⟩⟩,
     ?_, ?_, fun hl => ?_⟩
   · rcases hpa with e | e | ⟨e, -⟩ <;> simp [e]
   · rcases hpb with e | e | ⟨e, -⟩ <;> simp [e]
+  clear step1 step2 step3 step4 step5 step6 step7 step8 step9 step10 step11 step12
   obtain ⟨hsp, hab, hspc, hB0, hfA, hfB⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, Alp, Asy, Atp, ApA0, ApB0⟩ := hab
@@ -335,8 +355,9 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
     (hA0 : AllocateZeroSpec s.cpiHandler)
     (h : openCore pool progId ixPtr false s = .ok r s') :
     ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+      CurveCoreWalk s pool auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 ∧
       (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
-      
+
       lpMint = vaultB ∧
       (OpenLayout s pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 false →
         r = (progB0, mintA, vaultA, progA, auth) ∧ OpenDone s s' pool auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ixPtr
@@ -344,19 +365,19 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
   unfold openCore at h
   simp only [ite_true, ite_false, Bool.false_eq_true] at h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := requireNonDup_ok h1; rw [hs] at h
-  obtain ⟨auth, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨mintB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨vaultB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
+  obtain ⟨auth, s1, step1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step1; rw [hs] at step1 h
+  obtain ⟨mintA, s1, step2, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step2; rw [hs] at step2 h
+  obtain ⟨mintB, s1, step3, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step3; rw [hs] at step3 h
+  obtain ⟨vaultA, s1, step4, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step4; rw [hs] at step4 h
+  obtain ⟨vaultB, s1, step5, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step5; rw [hs] at step5 h
   obtain ⟨lpMint, s1, h1, h⟩ := bind_ok h
   obtain ⟨hlp, hs⟩ := pure_ok h1; rw [hs] at h; subst hlp
-  obtain ⟨sysProg, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨tokenProg, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨progA0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progA, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' h1; rw [hs] at h
-  obtain ⟨progB0, s1, h1, h⟩ := bind_ok h; have hs := nextCursor_ok h1; rw [hs] at h
-  obtain ⟨progB, s1, h1, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' h1; rw [hs] at h
+  obtain ⟨sysProg, s1, step6, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step6; rw [hs] at step6 h
+  obtain ⟨tokenProg, s1, step7, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step7; rw [hs] at step7 h
+  obtain ⟨progA0, s1, step8, h⟩ := bind_ok h; have hs := nextCursor_ok step8; rw [hs] at step8 h
+  obtain ⟨progA, s1, step9, h⟩ := bind_ok h; obtain ⟨hs, hpa⟩ := tokenProgramAt_ok' step9; rw [hs] at step9 h
+  obtain ⟨progB0, s1, step10, h⟩ := bind_ok h; have hs := nextCursor_ok step10; rw [hs] at step10 h
+  obtain ⟨progB, s1, step11, h⟩ := bind_ok h; obtain ⟨hs, hpb⟩ := tokenProgramAt_ok' step11; rw [hs] at step11 h
   obtain ⟨_, s1, h1, h⟩ := bind_ok h
   rw [show AccountView.isSigner pool s = .ok (s.readU8 (pool + 1) != 0) s from rfl] at h1
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
@@ -390,9 +411,11 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cA1, cA2, cA3, cA4⟩ := checkVault_ok h1; rw [hs] at h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, cB1, cB2, cB3, cB4⟩ := checkVault_ok h1; rw [hs] at h
   refine ⟨auth, mintA, mintB, vaultA, vaultB, vaultB, sysProg, tokenProg, progA, progB, progA0, progB0,
+    ⟨⟨step1, step2, step3, step4, step5, step6, step7, trivial⟩, ⟨step8, step9, step10, step11⟩⟩,
     ?_, ?_, rfl, fun hl => ?_⟩
   · rcases hpa with e | e | ⟨e, -⟩ <;> simp [e]
   · rcases hpb with e | e | ⟨e, -⟩ <;> simp [e]
+  clear step1 step2 step3 step4 step5 step6 step7 step8 step9 step10 step11
   obtain ⟨hsp, hab, hspc, hB0, hfA, hfB⟩ := hl
   simp only [List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at hab
   obtain ⟨Ap, Aa, AmA, AmB, AvA, AvB, Alp, Asy, Atp, ApA0, ApB0⟩ := hab
@@ -502,6 +525,7 @@ theorem openCore_ok_curve {pool : AccountView} {progId ixPtr : UInt64} {s s' : S
 theorem openPool_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : SvmState} {u : Unit}
     (hA0 : AllocateZeroSpec s.cpiHandler) (h : openPool a0 progId ixPtr ixLen s = .ok u s') :
     ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+      OpenWalk s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 ∧
       (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
       (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
         OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ixPtr true) := by
@@ -509,9 +533,9 @@ theorem openPool_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Svm
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨r, s1, h1, h⟩ := bind_ok h
   have hs := (pure_ok h).2; subst hs
-  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, walk, hpa, hpb,
     hd⟩ := openCore_ok_lp hA0 h1
-  exact ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+  exact ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, walk, hpa, hpb,
     fun hl => (hd hl).2⟩
 
 /-- Where the loader put a launch's accounts: as an opening's (with no LP mint), then the creator and the creator's
@@ -551,6 +575,8 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
     (hT2 : TransferCheckedSpecFor MintHarmless s.cpiHandler token2022Key)
     (h : openCurve a0 progId ixPtr ixLen s = .ok u s') :
     ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+      CurveCoreWalk s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 ∧
+      CreatorWalk s a0 progId ixPtr creator creatorA ∧
       (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
       (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ixPtr →
         CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
@@ -559,11 +585,11 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
   obtain ⟨_, s1, h1, h⟩ := bind_ok h; obtain ⟨-, hs⟩ := require_ok h1; rw [hs] at h
   obtain ⟨⟨last, mA, vA, pA, au⟩, s1, hoc, h⟩ := bind_ok h
   dsimp only at h
-  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, hpa, hpb,
+  obtain ⟨auth, mintA, mintB, vaultA, vaultB, lpMint, sysProg, tokenProg, progA, progB, progA0, progB0, walk, hpa, hpb,
     hlp, hd⟩ := openCore_ok_curve hA0 hoc
   rw [hlp] at hd
-  obtain ⟨creator, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
-  obtain ⟨creatorA, s2, h1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok h1; rw [hs] at h
+  obtain ⟨creator, s2, step1, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step1; rw [hs] at step1 h
+  obtain ⟨creatorA, s2, step2, h⟩ := bind_ok h; obtain ⟨hs, -⟩ := nextDistinct_ok step2; rw [hs] at step2 h
   obtain ⟨_, s2, h1, h⟩ := bind_ok h
   rw [show AccountView.isSigner creator s1 = .ok (s1.readU8 (creator + 1) != 0) s1 from rfl] at h1
   simp only [SvmStep.ok.injEq] at h1; obtain ⟨rfl, hs⟩ := h1; rw [← hs] at h
@@ -575,7 +601,8 @@ theorem openCurve_ok {a0 : AccountView} {progId ixPtr ixLen : UInt64} {s s' : Sv
   obtain ⟨_, s2, ht, h⟩ := bind_ok h
   obtain ⟨_, s3, hw1, hfin⟩ := bind_ok h
   refine ⟨auth, mintA, mintB, vaultA, vaultB, sysProg, tokenProg, progA, progB, progA0, progB0, creator, creatorA,
-    hpa, hpb, fun hl => ?_⟩
+    walk, ⟨last, mA, vA, pA, au, s1, hoc, step1, step2, trivial⟩, hpa, hpb, fun hl => ?_⟩
+  clear walk step1 step2
   obtain ⟨hol, Ac, AcA, hc1, hc2, hmv, hmc, hix1, hix2⟩ := hl
   obtain ⟨hr, hod⟩ := hd hol
   simp only [Prod.mk.injEq] at hr
@@ -658,6 +685,7 @@ theorem entrypoint_openPool {input : Ptr} {s s' : SvmState} {u : Unit}
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       (s.readU8 ix.ptr = 0 →
         ∃ auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 : AccountView,
+          OpenWalk s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progA0 progB0 ∧
           (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
           (OpenLayout s a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA0 progB0 true →
             OpenDone s s' a0 auth mintA mintB vaultA vaultB lpMint sysProg tokenProg progA progB progId ix.ptr true)) := by
@@ -683,6 +711,8 @@ theorem entrypoint_openCurve {input : Ptr} {s s' : SvmState} {u : Unit}
     ∃ n a0 ix progId, Input.parseIxOnly input s = .ok (n, a0, ix, progId) s ∧
       (s.readU8 ix.ptr = 4 →
         ∃ auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 creator creatorA : AccountView,
+          CurveCoreWalk s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB progA0 progB0 ∧
+          CreatorWalk s a0 progId ix.ptr creator creatorA ∧
           (progA = tokenProg ∨ progA = progA0) ∧ (progB = tokenProg ∨ progB = progA ∨ progB = progB0) ∧
           (CurveLayout s a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA0 progB0 creator creatorA ix.ptr →
             CurveDone s s' a0 auth mintA mintB vaultA vaultB sysProg tokenProg progA progB creator creatorA progId
