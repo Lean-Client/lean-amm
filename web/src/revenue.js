@@ -1,4 +1,4 @@
-// This page only reads public, finalized aggregates. No wallet provider or RPC.
+// Read-only revenue, finalized purchases and worker status. No wallet provider or RPC.
 import { LEAN, SOL, TRUSTED } from "./dayPrices.js";
 
 const $ = id => document.getElementById(id);
@@ -65,6 +65,79 @@ function asset(token) {
 const transaction = sig => isSig(sig)
   ? `<a href="https://solscan.io/tx/${sig}" title="${sig}" ${external}>${short(sig)} ↗</a>` : "Unavailable";
 const empty = text => `<p class="rv-empty">${esc(text)}</p>`;
+
+const HEARTBEAT_LIMIT = 45 * 60 * 1000;
+let autoTimer;
+function automation() {
+  clearTimeout(autoTimer);
+  const now = Date.now(), status = report?.automation;
+  const check = Date.parse(status?.checkedAt), next = Date.parse(status?.nextCheckAt);
+  const known = Number.isFinite(check);
+  const stale = known && now > check + HEARTBEAT_LIMIT;
+  const impact = status?.impactPct;
+  const reasons = {
+    bought: "The last check resulted in a LEAN purchase.",
+    impact: Number.isFinite(impact) && impact >= 3.0001
+      ? "Estimated price impact was " + impact.toLocaleString("en-US",{maximumFractionDigits:4}) + "%, above the 3% limit."
+      : "The quote failed the price impact or slippage check.",
+    price: "The quote could not be verified against market prices.",
+    cooldown: "The one-hour wait or the 24-hour limit prevented a buy.",
+    route: "No eligible swap route was available.",
+    paused: "Buybacks were paused at the last check.",
+    funds: "Too little SOL was available after reserves and costs.",
+    checking: "The latest check has no result yet."
+  };
+  const action = known && Object.hasOwn(reasons, status.action) ? status.action : null;
+  const label = action === "bought" ? "Bought" : action === "paused" ? "Paused"
+    : action === "checking" ? "Checking" : action ? "Skipped" : "Unavailable";
+  set("rvAutoState", stale ? "Stale" : label);
+  $("rvAutoState").dataset.tone = stale || action === "paused" ? "warn" : action === "bought" ? "buy" : "";
+  const result = action ? reasons[action] : "Buyback status is temporarily unavailable.";
+  set("rvAutoResult", stale && label === "Skipped" ? "Last buy skipped. " + result : result);
+
+  for (const [id, raw] of [["rvAvailable",status?.availableRaw], ["rvReserved",status?.liquidityRaw]]) {
+    const amount = known ? units(raw, 9) : "—";
+    $(id).innerHTML = amount === "—" ? amount : esc(amount) + " <small>SOL</small>";
+    $(id).title = amount === "—" ? "" : units(raw, 9, 9) + " SOL";
+  }
+  const times = $("rvAutoTimes");
+  times.replaceChildren();
+  if (!known) return;
+  const checked = document.createElement("span"), upcoming = document.createElement("span");
+  checked.textContent = "Last check " + stamp(status.checkedAt);
+  const scheduled = !stale && next > now && next > check;
+  const when = scheduled && date(status.checkedAt) === date(status.nextCheckAt)
+    ? clock.format(next) + " UTC" : stamp(status.nextCheckAt);
+  upcoming.textContent = stale ? "Snapshot over 45 minutes old" :
+    scheduled ? "Next check around " + when : "Next check pending";
+  times.append(checked, upcoming);
+  // Expire the estimate and then flag an old heartbeat even if this tab stays open.
+  if (!stale) {
+    const expiry = Math.min(check + HEARTBEAT_LIMIT, scheduled ? next : Infinity);
+    autoTimer = setTimeout(automation, Math.min(expiry - now + 1000, HEARTBEAT_LIMIT));
+  }
+}
+
+// Read once after an expected update. Do not poll repeatedly if the server
+// only has a signed snapshot. Defer the request while the tab is hidden.
+let refreshTimer, deferred = false;
+function refreshAfterCheck() {
+  clearTimeout(refreshTimer);
+  deferred = false;
+  const now = Date.now(), check = Date.parse(report?.automation?.checkedAt);
+  const next = Date.parse(report?.automation?.nextCheckAt);
+  if (!(check <= now && next > check && next <= check + HEARTBEAT_LIMIT && next + 60000 > now)) return;
+  refreshTimer = setTimeout(() => {
+    if (document.hidden) deferred = true;
+    else refresh();
+  }, next + 60000 - now);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && report) {
+    automation();
+    if (deferred) refresh();
+  }
+});
 
 function records() {
   const box = $("rvRecords");
@@ -236,6 +309,7 @@ function draw(data) {
   set("rvTime", "Updated " + stamp(data.asOf));
   $("rvNotice").hidden = !data.stale;
   set("rvNotice", data.stale ? "Showing the last available snapshot. Newer activity may be missing." : "");
+  automation();
   chart();
   records();
 }
@@ -243,6 +317,8 @@ function draw(data) {
 async function refresh() {
   const btn = $("rvRefresh");
   if (btn.disabled) return;
+  clearTimeout(refreshTimer);
+  deferred = false;
   btn.disabled = true;
   try {
     const response = await fetch("/api/revenue", { signal:AbortSignal.timeout(20000) });
@@ -255,9 +331,11 @@ async function refresh() {
         (data.buybacks?.trades != null && !Array.isArray(data.buybacks.trades))) throw Error("Incomplete snapshot");
     report = data;
     draw(data);
+    refreshAfterCheck();
   } catch {
     if (!report) {
       set("rvTime", "Update unavailable");
+      automation();
       $("rvChart").innerHTML = empty("Revenue history is unavailable.");
       $("rvRecords").innerHTML = empty("Token balances are unavailable.");
     }

@@ -155,9 +155,13 @@ async function main(){
   print("liquidity-reserved-lamports",liquidity(state));
   const amount=nextBuy({verified:available(state),balance:BigInt(await c.getBalance(reserve,"finalized"))-liquidity(state),
     trades:buys(state),now:Date.now()});
-  if(!amount){print("no eligible buy");return}
+  if(!amount){
+    const headroom=BigInt(await c.getBalance(reserve,"finalized"))-liquidity(state)-FLOOR;
+    print(headroom<15000000n || available(state)<15000000n?"reserve floor":"no eligible buy");
+    return;
+  }
   let b;
-  try{b=await makeBuy(c,amount)}catch(e){
+  try{b=await makeBuy(c,amount,impact=>print("impact-pct",(100*impact).toFixed(4)))}catch(e){
     const allowed=["impact","price age","price deviation","routing","quote service","existing WSOL"];
     print("buy skipped",allowed.includes(e.message)?e.message:"route or simulation");
     return;

@@ -54,6 +54,27 @@
     </div>
   </div>
 
+  <section class="card rv-auto" aria-labelledby="rvAutoTitle">
+    <div class="rv-auto-main">
+      <div>
+        <div class="rv-auto-heading">
+          <h2 id="rvAutoTitle">Auto buybacks</h2>
+          <span id="rvAutoState">Loading</span>
+        </div>
+        <p id="rvAutoResult" role="status">Reading the latest check…</p>
+        <p id="rvAutoTimes" class="rv-note"></p>
+      </div>
+      <dl class="rv-budget" aria-label="SOL balances at the last check">
+        <div><dt>Available for buybacks</dt><dd id="rvAvailable">—</dd></div>
+        <div><dt>Reserved for liquidity</dt><dd id="rvReserved">—</dd></div>
+      </dl>
+    </div>
+    <div class="rv-rules">
+      <p>Lean reserves half of collected AMM SOL fees for liquidity. The other half and 50% of Fair Launch SOL fees fund buybacks. The wallet keeps the LEAN it buys.</p>
+      <p>Buys are at least an hour apart, capped at <b>0.1 SOL</b> per trade and <b>1 SOL</b> per rolling 24 hours. Limits are <b>3%</b> price impact and <b>0.5%</b> slippage.</p>
+    </div>
+  </section>
+
   <section class="card rv-ledger" id="rvLedger" aria-label="Revenue and buyback records" tabindex="-1">
     <div class="rv-tabs" role="group" aria-label="Records">
       <button type="button" data-ledger="tokens" aria-pressed="true">Earned tokens</button>

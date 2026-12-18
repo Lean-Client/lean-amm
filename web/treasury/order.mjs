@@ -73,8 +73,9 @@ export async function verifyBuy(c,tx,quote) {
   const canonical=packet(reserve,swapInstructions(reserve,ix,PRIORITY),tables,m.recentBlockhash);
   check(Buffer.from(m.serialize()).equals(Buffer.from(canonical.message.serialize())),"unexpected instructions");
 }
-export async function makeBuy(c,amount) {
+export async function makeBuy(c,amount,observe=()=>{}) {
   const {quote,prices}=await queryQuote(amount);
+  observe(quote.impact);
   quotePolicy(quote,prices,amount,await c.getSlot("confirmed"));
   const [native,ata]=await c.getMultipleAccountsInfo([wrapped,holding],"confirmed");
   check(!native,"existing WSOL");

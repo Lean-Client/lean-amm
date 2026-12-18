@@ -1,5 +1,6 @@
 // Fixed read-only snapshot. This server has no signer, writable user input
 // or path to the separately installed collection worker.
+import {readReport} from "../treasury/status.mjs";
 import {Connection} from "@solana/web3.js";
 import {loadRevenue,verifyLaunchPayments} from "../treasury/revenue.mjs";
 import {inspectClaims} from "../treasury/claims.mjs";
@@ -64,13 +65,14 @@ export default async function handler(req,res) {
     return res.status(405).end();
   }
   if(Object.keys(req.query||{}).length)return res.status(400).end();
+  const automation=await readReport().catch(()=>null);
   try{
     if(Date.now()>=until)await (loading??=refresh().finally(()=>{loading=null}));
     res.setHeader("Cache-Control","public, max-age=20, s-maxage=60, stale-while-revalidate=120");
-    return res.status(200).json(cached);
+    return res.status(200).json({...cached,automation});
   }catch{
     res.setHeader("Cache-Control","no-store");
-    if(cached && Date.now()-Date.parse(cached.asOf)<86400000)return res.status(200).json({...cached,stale:true});
+    if(cached && Date.now()-Date.parse(cached.asOf)<86400000)return res.status(200).json({...cached,automation,stale:true});
     return res.status(503).json({error:"Revenue snapshot unavailable."});
   }
 }

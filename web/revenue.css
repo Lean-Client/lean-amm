@@ -73,6 +73,25 @@
 .rv-buyback .rv-jump:hover {text-decoration:none;background:#edf2ff}
 .rv-claim {flex-wrap:wrap}
 .rv-claim .rv-number {font-size:clamp(26px,2.6vw,34px);margin:7px 0 0}
+.rv-auto {padding:var(--rv-pad);border-radius:20px}
+.rv-auto-main,.rv-budget,.rv-rules {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--rv-pad);align-items:center}
+.rv-auto-heading {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rv-auto h2 {font-size:19px;color:var(--ink);letter-spacing:-.03em}
+#rvAutoState {display:inline-block;padding:3px 9px;border-radius:20px;font-size:12px;font-weight:600;
+  color:var(--ink-2);background:var(--paper-2)}
+#rvAutoState[data-tone=buy] {color:var(--accent);background:var(--tint)}
+#rvAutoState[data-tone=warn] {color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,var(--paper))}
+#rvAutoResult {font-size:15px;margin-block:10px 4px}
+#rvAutoTimes {display:flex;flex-wrap:wrap;gap:3px 15px}
+.rv-budget {margin:0;align-items:end}
+.rv-budget>div {border-left:1px solid var(--paper-3);padding-left:var(--rv-pad)}
+.rv-budget dt {font-size:14px;color:var(--ink-2);text-wrap:balance}
+.rv-budget dd {font-size:clamp(20px,2vw,25px);line-height:1.25;margin:5px 0 0;letter-spacing:-.035em;
+  font-weight:650;overflow-wrap:anywhere}
+.rv-budget dd small {font-size:14px;letter-spacing:-.01em;font-weight:500;color:var(--ink-2)}
+.rv-rules {align-items:start;font-size:14px;color:var(--ink-2);line-height:1.55;
+  border-top:1px solid var(--paper-3);padding-top:17px;margin-top:19px;text-wrap:pretty}
+.rv-rules b {white-space:nowrap;color:var(--ink);font-weight:600}
 .rv-ledger {border-radius:20px;scroll-margin-top:10px}
 .rv-ledger:focus {outline:none}
 .rv-tabs {padding-inline:var(--rv-pad);gap:clamp(16px,3.5vw,38px);border-bottom:1px solid var(--paper-3)}
@@ -105,6 +124,8 @@
   .rv-grid {grid-template-columns:minmax(0,1.5fr) minmax(250px,1fr)}
   .rv-overview .rv-inline {flex-wrap:wrap}
   .rv-claim {align-items:flex-end}
+  .rv-auto-main {grid-template-columns:minmax(0,1fr) minmax(0,1.1fr)}
+  .rv-budget dt {font-size:13px}
   .rv table {font-size:14px}
   .rv th,.rv td {padding-inline:7px}
 }
@@ -113,6 +134,9 @@
   .rv-side {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);grid-template-rows:auto}
   .rv .rv-buyback {min-height:230px}
   .rv-claim {flex-direction:column;align-items:flex-start;flex-wrap:nowrap}
+  .rv-auto-main {grid-template-columns:minmax(0,1fr)}
+  .rv-budget>div {padding:0;border-left:none}
+  .rv-auto h2 {font-size:18px}
   .rv .rv-tabs {gap:clamp(12px,4vw,32px);justify-content:space-between}
   .rv .rv-tabs button {font-size:14px;min-height:52px}
   .rv table,.rv tbody {display:block}
@@ -131,6 +155,11 @@
   .rv-side {grid-template-columns:minmax(0,1fr)}
   .rv .rv-buyback {min-height:240px}
   .rv-claim {align-items:center;flex-direction:row}
+  .rv .rv-auto h2 {font-size:17px}
+  .rv-rules {grid-template-columns:minmax(0,1fr);gap:9px;font-size:13px}
+  .rv-budget {gap:8px}
+  .rv-budget dd {font-size:18px}
+  .rv-budget dd small {font-size:12px}
   .rv-switch button {padding:7px 9px;font-size:12px}
   .rv-overview .rv-inline {gap:8px}
   .rv-overview .rv-inline h2 {max-width:13ch}
