@@ -4,17 +4,13 @@
 import { PublicKey } from "@solana/web3.js";
 import { TOKEN, TOKEN_2022, WSOL } from "./amm.js";
 import { info, LEAN } from "./tokens.js";
+import { QUOTES } from "./dayPrices.js";
 
 export const METEORA_POOL = "6VxucyJRTbi6WzX3wSZe4bpW5eHHC4EeJrCcsJXhynPw";
 const NETWORK = "https://api.geckoterminal.com/api/v2/networks/solana";
 const GECKO = NETWORK + "/pools/" + METEORA_POOL;
 const METEORA = "https://damm-v2.datapi.meteora.ag/pools/" + METEORA_POOL;
 const SOL = WSOL.toBase58();
-const QUOTES = [
-  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
-  SOL, "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib",
-];
 const INTERVALS = new Map([[60,"minute"],[300,"minute"],[900,"minute"],
   [3600,"hour"],[14400,"hour"],[86400,"day"]]);
 const DAY = 86400, LIMIT = 200;

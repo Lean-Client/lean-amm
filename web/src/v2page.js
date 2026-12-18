@@ -1,6 +1,7 @@
 import { PublicKey } from "@solana/web3.js";
 import * as v2 from "./v2client.js";
 import { transferFee } from "./v2.js";
+import { poolPairFromSwap } from "./dayPrices.js";
 import { live, state, program, verified, warnings, pct, reason, owned } from "./v2bridge.js";
 import * as amm from "./amm.js";
 import * as tokens from "./tokens.js";
@@ -46,7 +47,7 @@ export function setupV2(io) {
   const both = (l,p,a,b) => fact(l,esc(unit(p,"A",a)+" + "+unit(p,"B",b)));
   const balance = (p,s) => io.balance(p["mint"+s],p["prog"+s]);
   const fmtBalance = (p,s) => plain(balance(p,s),p["dec"+s]);
-  const pair = {a:amm.WSOL.toBase58(),b:null,info:null,checking:false,error:null,sequence:0};
+  const pair = {a:null,b:amm.WSOL.toBase58(),info:null,checking:false,error:null,sequence:0};
   let review=null, selected=null, currentReader=null, currentAccount=null, action=null;
 
   function confirm({title,details,risks,consent,build,after,button,warning=false}) {
@@ -89,7 +90,7 @@ export function setupV2(io) {
     finally { if (id===pair.sequence) { pair.checking=false;renderCreate(); } }
   }
   async function pick(which,other) {
-    const m=await choose("Choose token "+which.toUpperCase(),pair[other]||"");
+    const m=await choose(which==="a"?"Choose the base token":"Choose the quote and fee token",pair[other]||"");
     if (!m || m===pair[other] || !tokens.isAddress(m)) return;
     pair[which]=m;
     $("vAmount"+which.toUpperCase()).value="";
@@ -99,7 +100,7 @@ export function setupV2(io) {
   $("vA").onclick=()=>pick("a","b");
   $("vB").onclick=()=>pick("b","a");
   $("vFlip").onclick=()=>{
-    if (!pair.b) return;
+    if (!pair.a || !pair.b) return;
     [pair.a,pair.b]=[pair.b,pair.a];
     for (const f of ["vAmount","vVirtual"]) [$(f+"A").value,$(f+"B").value]=[$(f+"B").value,$(f+"A").value];
     inspect();
@@ -128,7 +129,8 @@ export function setupV2(io) {
       + fact("Opening price",esc("1 "+label(p,"A")+" ≈ "+io.num(price)+" "+label(p,"B")))
       + fact("Position",liquidity.toLocaleString("en-US")+" liquidity units")
       + fact("Starting fee",pct(t.cliff)) + fact("Protocol share within fee",pct(v2.protocolRate(t.cliff)))
-      + fact("Collection",["Each output token","Token B","Token B · "+t.compound/100+"% of LP fees reinvested"][mode])
+      + fact("LP and protocol fees",esc(label(p,"B"))+" · "+link(p.mintB))
+      + (mode===2?fact("LP fees reinvested",t.compound/100+"%"):"")
       + (schedule?fact("Schedule",(schedule===1?"Linear":"Exponential")+" · "+t.periods+" × "+t.frequency+" "+clock+" · ends at "+pct(ending)):"")
       + (dynamic?fact("Dynamic fee","Filter "+t.filter+" · decay "+t.decay+" "+clock+" · retain "+t.dynamicReduction/100+"% · cap "+t.maxVolatility+" · control "+t.control):"")
       + fact("Activation",esc(when(t.activation,byTime)))
@@ -165,13 +167,15 @@ export function setupV2(io) {
   }
   function renderCreate() {
     const p=pair.info, ok=state.status==="ready", form=ok && p && !p.blocked;
-    tokenButton($("vA"),pair.a,"Token A"); tokenButton($("vB"),pair.b,"Token B");
-    $("vFlip").disabled=!pair.b;
+    tokenButton($("vA"),pair.a,"Select base"); tokenButton($("vB"),pair.b,"Select quote");
+    $("vFlip").disabled=!(pair.a && pair.b);
+    text("vFeeToken",pair.b ? "LP and protocol fees accrue in "+tokens.label(pair.b)+" on buys and sells."
+      : "The quote token pays LP and protocol fees on every swap.");
     show("vForm",form);
     if (!ok) text("vCheck",state.status==="loading"?"Checking the v2 program…":"V2 is unavailable. Pool creation is paused until the deployed build can be checked.");
     else if (pair.error) text("vCheck",pair.error);
     else if (p) $("vCheck").innerHTML=warnings(p);
-    else text("vCheck",pair.checking?"Checking both token accounts…":"Choose two different tokens to continue.");
+    else text("vCheck",pair.checking?"Checking both token accounts…":"");
     if (form) {
       for (const s of ["A","B"]) {
         text("vLabel"+s,"Deposit "+label(p,s)+(io.user?" · available "+fmtBalance(p,s):""));
@@ -389,5 +393,12 @@ export function setupV2(io) {
     }
     renderCreate();
   }
-  return {get info(){return pair.info;},showPosition,renderStatus,confirm,openPair(a,b){pair.a=a;pair.b=b;inspect();}};
+  return {get info(){return pair.info;},showPosition,renderStatus,confirm,openPair(a,b){
+    const [base,quote]=poolPairFromSwap(a,b);
+    if (pair.a!==base || pair.b!==quote) {
+      $("vAmountA").value=$("vAmountB").value="";
+      $("vVirtualA").value=$("vVirtualB").value="0";
+    }
+    pair.a=base;pair.b=quote;inspect();
+  }};
 }

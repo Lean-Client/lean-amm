@@ -1,4 +1,12 @@
 import assert from "node:assert/strict";
+import {SOL, LEAN, QUOTES, poolPairFromSwap} from "../src/dayPrices.js";
+for (const mint of QUOTES) {
+  assert.deepEqual(poolPairFromSwap(mint, LEAN),[LEAN,mint]);
+  assert.deepEqual(poolPairFromSwap(LEAN, mint),[LEAN,mint]);
+}
+assert.deepEqual(poolPairFromSwap(SOL, QUOTES[0]),[SOL,QUOTES[0]]);
+assert.deepEqual(poolPairFromSwap(QUOTES[0], SOL),[SOL,QUOTES[0]]);
+assert.deepEqual(poolPairFromSwap("customA","customB"),["customA","customB"]);
 import {readPool, readPosition, feeRate, protocolRate, quote} from "../src/v2.js";
 const b=Buffer.alloc(1056).subarray(32), encode=x=>Buffer.from(x).toString("hex");
 b.write("LEANAMM2");
@@ -24,6 +32,16 @@ assert.equal(q.protocol,99010n);
 assert.equal(q.lp+q.protocol,q.total);
 assert.equal(quote({...p,activation:1n},true,100n,clock),null);
 assert.equal(quote({...p,b:{...p.b,virtual:10n**15n}},true,10000000n,clock),null);
+// Explicitly distinguish A and B. Old mode 0 pays output, while new modes
+// pay only B in both directions. Reinvestment only uses the LP portion.
+for(const mode of [0,1,2]) for(const dir of [true,false]) {
+  const sample={...p,a:{...p.a,mint:"base"},b:{...p.b,mint:"quote"},mode,compound:mode===2?5000:0};
+  const result=quote(sample,dir,10000000n,clock);
+  assert.equal(result.feeMint,!dir && !mode?"base":"quote");
+  assert.equal(result.onInput,!dir && mode!==0);
+  assert.equal(result.total,result.protocol+result.lp+result.compounded);
+  assert.equal(result.compounded,mode===2?(result.total-result.protocol)/2n:0n);
+}
 const reverse=quote({...p,mode:1},false,40000000n,clock);
 assert.equal(reverse.received,39600000n*1000000000n/4039600000n);
 assert.equal(reverse.protocol,100000n);

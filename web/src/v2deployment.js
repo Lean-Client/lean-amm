@@ -50,7 +50,7 @@ export function v2PageCall(data, accounts, keyCount, signers) {
   const signed = i => accounts[i] > 0 && accounts[i] < signers;
   switch (data[0]) {
     case 0: return shape(15,96,13) && signed(1) && signed(7) && accounts[1] !== accounts[7] &&
-      data[2] <= 3 && data[3] <= 2 && data[4] <= 2 && data[5] <= 1 && !data[6] && !data[7];
+      data[2] <= 3 && (data[3] === 1 || data[3] === 2) && data[4] <= 2 && data[5] <= 1 && !data[6] && !data[7];
     case 1: case 2: return shape(13,27,12) && extraFree;
     case 3: return shape(11,20,10) && data[1] <= 1 && extraFree &&
       data.readBigUInt64LE(2) > 0n && data.readBigUInt64LE(10) > 0n;

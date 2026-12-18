@@ -143,7 +143,7 @@ export function quoteSwap(pool, aToB, amount) {
 
 function termsOf(opts, clock) {
   const terms = {
-    byTime: true, adjustable: false, dynamic: false, mode: 0, schedule: 0, compound: 0,
+    byTime: true, adjustable: false, dynamic: false, mode: 1, schedule: 0, compound: 0,
     filter: 0, decay: 0, dynamicReduction: 0, maxVolatility: 0, control: 0,
     activation: 0n, periods: 0n, frequency: 0n, reduction: 0n, virtualA: 0n, virtualB: 0n,
     ...opts,
@@ -162,6 +162,9 @@ function termsOf(opts, clock) {
   }
   const { mode, compound, cliff, periods, frequency, reduction, schedule,
     dynamic, filter, decay, activation, byTime } = terms;
+  // Only new pool instructions use these terms. Existing mode-0 pools
+  // continue to price, accrue and pay fees in each swap's output token.
+  if (mode === 0) throw Error("New pools collect fees in the quote token. Choose mode 1 or 2.");
   if (compound && mode !== 2) throw Error("Select compounding to reinvest fees");
   if (dynamic && filter >= decay) throw Error("The decay period must exceed the filter period");
   if (cliff < 500_000n || cliff > 890_000_000n) throw Error("Pool fees range from 0.05% to 89%");

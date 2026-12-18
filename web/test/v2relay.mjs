@@ -379,6 +379,16 @@ for (const railway of withServer?[false,true]:[false]) for (const gate of railwa
   await sends(txBytes([plain(p.mintA)]),false);
   await sends(txBytes([v1Call,plain(p.mintA)]),false);
   for (const built of packets) await sends(txBytes(built.tx.instructions),gate);
+  // Reject output-token CreatePool instructions even from a stale site build.
+  // Existing mode-0 swaps, position changes and fee claims remain valid.
+  const opened=created.tx.instructions.find(ix=>ix.programId.equals(v2));
+  assert.equal(opened.data[3],1);
+  for(const mode of [0,2,3]){
+    const data=Buffer.from(opened.data);
+    data[3]=mode;
+    const ixs=created.tx.instructions.map(ix=>ix===opened?new TransactionInstruction({...ix,data}):ix);
+    await sends(txBytes(ixs),gate && mode===2);
+  }
   for (const launch of [setup,basicSetup]) {
     await sends(txBytes([...launch.tx.instructions,guard(wallet)]),gate);
     await sends(txBytes([...launch.tx.instructions,guard(wallet,1)]),false);

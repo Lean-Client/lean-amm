@@ -114,6 +114,13 @@ assert.equal(V.quoteSwap({...pool,active:false},true,1000000n),null);
 
 const pair = await V.inspectPair(chain,a,b);
 const terms = {sendA:1000000000n,sendB:4000000000n,cliff:10000000n,compound:5000,mode:2};
+const flat = {sendA:terms.sendA,sendB:terms.sendB,cliff:terms.cliff};
+assert.equal(V.previewOpen(pair,flat).terms.mode,1);
+assert.throws(()=>V.previewOpen(pair,{...flat,mode:0}),/quote token/);
+await assert.rejects(V.openPoolTx(chain,program,wallet,a,b,{...flat,mode:0},0,pair),/quote token/);
+const claimable = ammIx(await V.openPoolTx(chain,program,wallet,a,b,flat,0,pair));
+assert.equal(claimable.data[3],1);
+assert(claimable.keys[4].pubkey.equals(b));
 const initial = V.previewOpen(pair,terms);
 assert.equal(initial.liquidity,pool.liquidity);
 assert.equal(initial.reserveA,999000000n);

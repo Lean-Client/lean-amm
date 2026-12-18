@@ -291,6 +291,14 @@ test("agent discovery, verified token controls, creation times and pool previews
   assert.equal(pairs.history.gaps,1);
   const args={mint_a:name(f.a),mint_b:name(f.b),send_a:"1000000",send_b:"2000000",opening_fee_ppb:"3000000"};
   const opened=await result(r,"preview_v2_pool",{...args,adjustable:true});
+  assert.equal(opened.fee_mode,1);
+  assert.equal(opened.fee_mint,args.mint_b);
+  assert.equal(opened.quote_mint,args.mint_b);
+  await fails(r,"preview_v2_pool",{...args,fee_mode:0});
+  const comp=await result(r,"preview_v2_pool",{...args,fee_mode:2,compound_bps:5000});
+  assert.equal(comp.fee_mint,args.mint_b);
+  assert.equal(comp.fee_mode,2);
+  assert.equal(comp.compound_bps,5000);
   assert.equal(opened.reserve_a,args.send_a);
   assert.equal(opened.liquidity,"1414213");
   assert(opened.adjustable && opened.preview_only && !opened.instruction);

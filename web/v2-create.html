@@ -13,11 +13,13 @@
     </div>
     <div class="card panel" id="vCreator">
       <h3>Choose the pair</h3>
-      <div class="pairpick">
-        <button class="tok" id="vA" type="button">Token A</button>
-        <button class="iconbtn" id="vFlip" type="button" aria-label="Switch token order">⇄</button>
-        <button class="tok" id="vB" type="button">Token B</button>
+      <div class="v-pair">
+        <label for="vA">Base token</label><label for="vB">Quote token</label>
+        <button class="tok" id="vA" type="button">Select base</button>
+        <button class="iconbtn" id="vFlip" type="button" aria-label="Switch base and quote tokens">⇄</button>
+        <button class="tok" id="vB" type="button">Select quote</button>
       </div>
+      <p class="v-message" id="vFeeToken" aria-live="polite">The quote token pays LP and protocol fees on every swap.</p>
       <div id="vCheck" class="v-message" role="status"></div>
       <div class="v-stack" id="vForm" hidden>
         <div class="box"><div class="row"><label for="vAmountA" id="vLabelA">Deposit A</label><button type="button" class="pill" data-max="A">Max</button></div><div class="row"><input class="amt" id="vAmountA" placeholder="0" inputmode="decimal" autocomplete="off"></div></div>
@@ -26,8 +28,8 @@
           <div class="v-choices"><button type="button" data-fee="0.05">0.05%</button><button type="button" data-fee="0.3">0.3%</button><button type="button" data-fee="1">1%</button><input id="vFee" value="0.3" inputmode="decimal" autocomplete="off"></div>
           <small>0.05% to 89%. The protocol share comes out of this fee.</small>
         </div>
-        <div class="field"><label for="vMode">Collect fees in</label>
-          <select id="vMode"><option value="0">Each swap’s output token</option><option value="1">Token B</option><option value="2">Token B with compounding</option></select>
+        <div class="field"><label for="vMode">LP fees</label>
+          <select id="vMode"><option value="1">Keep available to claim</option><option value="2">Reinvest a share in the pool</option></select>
         </div>
         <label class="field" id="vCompounding" hidden>Reinvest this share of LP fees, %<input id="vCompound" value="50" inputmode="decimal"></label>
         <details class="v-options">
@@ -35,7 +37,7 @@
           <label class="field">Liquidity range<select id="vRange"><option value="full">Full range</option><option value="virtual">Use virtual reserves</option></select></label>
           <div class="v-stack" id="vVirtual" hidden>
             <p class="sub">Virtual reserves change pricing. They cannot be withdrawn. Rescaling with deposits and withdrawals can cause rounding drift.</p>
-            <div class="row2"><label class="field">Virtual A<input id="vVirtualA" value="0" inputmode="decimal"></label><label class="field">Virtual B<input id="vVirtualB" value="0" inputmode="decimal"></label></div>
+            <div class="row2"><label class="field">Virtual base<input id="vVirtualA" value="0" inputmode="decimal"></label><label class="field">Virtual quote<input id="vVirtualB" value="0" inputmode="decimal"></label></div>
           </div>
           <label class="check"><input type="checkbox" id="vAdjustable">Allow the sole position holder to adjust the price</label>
           <p class="danger-note" id="vAdjustWarn" hidden>Adjustable liquidity is effectively unlocked. No one else can add a position. Until a lock applies, the sole holder can move the price and reserves immediately.</p>

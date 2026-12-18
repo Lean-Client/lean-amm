@@ -4,8 +4,13 @@
 .v-message:empty,#vReviewRisks:empty {display:none}
 .v-message,.v-state {overflow-wrap:anywhere}
 .v-state {border:1px solid var(--edge);background:var(--paper);border-radius:14px;padding:12px 15px;font-size:14px;color:var(--ink-2)}
-.v-create .pairpick {flex-wrap:nowrap}
-.v-create .pairpick .tok {flex:1;justify-content:center}
+.v-pair {display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:6px 10px;align-items:center}
+.v-pair label {font-size:13px;font-weight:550;color:var(--ink-2)}
+.v-pair label[for=vB] {grid-column:3}
+.v-pair .tok {width:100%;min-width:0;max-width:none;justify-content:center}
+.v-pair .tok span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.v-pair .iconbtn {font-size:22px}
+@media(max-width:420px){.v-pair {column-gap:6px}.v-pair .tok {font-size:14px;gap:5px;padding-inline:8px}}
 #vFlip {color:var(--ink);border:1px solid var(--edge);flex-shrink:0}
 .v-options,.permissions,.v-panel,.v-snapshot {padding:14px 16px;border-radius:15px;background:var(--paper-2);font-size:14px;min-width:0;overflow-wrap:anywhere}
 .v-options .field,.permissions .mint-audit,.v-options .v-stack,.v-options .act,.v-options .check,.v-options .sub,.permissions > a {margin-top:14px}

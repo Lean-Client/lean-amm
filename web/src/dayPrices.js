@@ -17,6 +17,18 @@ export const TRUSTED = {
 };
 export const POPULAR = Object.keys(TRUSTED);
 
+// Quote preference for display and for pre-filling an unreviewed pair.
+// A creator's explicit selection and the order of an existing pool always win.
+export const QUOTES = [
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+  SOL, "LSoLDHpfdqaM4DSe76EX5Yj72ZT14UgLQFb7964QCib",
+];
+export function poolPairFromSwap(a, b) {
+  const rank = mint => QUOTES.includes(mint) ? QUOTES.indexOf(mint) : QUOTES.length;
+  return rank(a) < rank(b) ? [b, a] : [a, b];
+}
+
 function valid(q) {
   return q && Number.isFinite(q.usd) && q.usd>0 && Number.isSafeInteger(q.decimals) && q.decimals>=0 &&
     q.decimals<=18 && Number.isFinite(q.change) && q.change>-100 && q.change<=1e7;

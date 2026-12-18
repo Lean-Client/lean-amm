@@ -59,7 +59,8 @@
 
 <section id="v2-fees">
   <h2>Read a v2 quote</h2>
-  <p>Check <strong>which token pays the fee</strong>. Some pools charge the token you receive. Others always charge token B. In a B-to-A trade through a B-only pool, the fee comes out of the B that reaches the vault before the pool calculates how much A to send.</p>
+  <p>When you <a href="/#create">open a pool</a> through Lean, choose the base token first and the quote token second. LP and protocol fees accrue in the quote token on buys and sells. For a token paired with SOL, select SOL as the quote to collect wrapped SOL. You can reinvest a share of LP fees without changing the protocol share.</p>
+  <p>Check <strong>which token pays the fee</strong> before trading. Earlier pools, previously announced Fair Launches and pools created directly on chain can charge the output token. Other pools always charge token B. In a B-to-A trade through a B-only pool, the fee comes out of the B that reaches the vault before the pool calculates how much A to send.</p>
   <p>The pool fee ranges from 0.05% to 89%. A base rate can stay fixed or fall in steps after swaps open. A volatility charge can raise the rate up to the cap. The first trade after an idle period still uses the previous volatility reading. The next trade sees the update.</p>
   <p>The protocol takes part of the pool fee. At a 2% rate, for example, 0.35% goes to the protocol and 1.65% to liquidity providers before rounding. Some B-only pools reinvest a fraction of the providers’ share in the reserves. The rest accrues to positions for collection.</p>
   <details>

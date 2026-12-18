@@ -30,7 +30,8 @@ const read=path=>readFileSync(path,"utf8");
 // exercise loader and hash verification on an inert public test pattern.
 // Never substitute a pattern for an existing mismatched binary. The separate
 // deployment test always requires the matching executable.
-const path=join(web,"../build/lean_amm_v2.so"), synthetic=!existsSync(path);
+const path=process.env.LEAN_AMM_V2_TEST_ELF || join(web,"../build/lean_amm_v2.so");
+const synthetic=!process.env.LEAN_AMM_V2_TEST_ELF && !existsSync(path);
 const elf=synthetic?Buffer.alloc(V2_BUILD_SIZE,0xa5):readFileSync(path);
 const digest=createHash("sha256").update(elf).digest("hex");
 assert(synthetic || digest===V2_BUILD_SHA256,"Local AMM executable differs from the pinned build");
@@ -426,13 +427,29 @@ try {
   assert(old.keys.some(k=>k.pubkey.equals(pools[1].address)));
 
   stage="open v2 pool";
-  await view("create"); await click("vB");
+  await view("create");
+  assert.match(await text("vB"),/SOL/);
+  assert(await loc("#vFlip").isDisabled());
+  await click("vA");
   await loc('#pickPopular [data-mint="'+usdc+'"]').click();
-  await fill("vAmountA","1"); await fill("vAmountB","4");
+  await show("#vMode");
+  assert.equal(await loc("#vMode").inputValue(),"1");
+  assert.equal(await loc("#vMode option").count(),2);
+  assert.match(await text("vFeeToken"),/fees accrue in SOL/);
+  await loc("#vMode").selectOption("2");
+  await show("#vCompounding");
+  await loc("#vMode").selectOption("1");
+  await fill("vAmountA","4"); await fill("vAmountB","1");
+  await click("vFlip");
+  await show("#vMode");
+  assert.match(await text("vFeeToken"),/fees accrue in USDC/);
+  assert.equal(await loc("#vAmountA").inputValue(),"1");
+  assert.equal(await loc("#vAmountB").inputValue(),"4");
   await fill("vFee","0.04"); assert(await loc("#vOpen").isDisabled());
   await fill("vFee","0.3"); await show("#vOpen:enabled");
   await review("vOpen");
   const created=marketIx(await rejected(),v2,0);
+  assert.equal(created.data[3],1);
   assert(created.keys[3].pubkey.equals(sol)&&created.keys[4].pubkey.equals(usdc));
 
   stage="atomic launch form";

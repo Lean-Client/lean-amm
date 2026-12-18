@@ -105,7 +105,7 @@ export function actionTools(ctx) {
     need(!infoA.blocked && !infoB.blocked,"Unsupported mint controls. Inspect both tokens first.");
     const fields = {sendA:BigInt(a.send_a),sendB:BigInt(a.send_b),cliff:BigInt(a.opening_fee_ppb),
       virtualA:BigInt(a.virtual_a ?? 0),virtualB:BigInt(a.virtual_b ?? 0),
-      activation:BigInt(a.activation_unix ?? 0),byTime:true,mode:a.fee_mode ?? 0,
+      activation:BigInt(a.activation_unix ?? 0),byTime:true,mode:a.fee_mode ?? 1,
       compound:a.compound_bps ?? 0,adjustable:a.adjustable ?? false};
     let opened;
     try { opened = previewOpen({infoA,infoB,clock:{unixTime:BigInt(clock.unix_time)}},fields); }
@@ -116,7 +116,7 @@ export function actionTools(ctx) {
       transfer_fee_a:String(fields.sendA-reserveA),transfer_fee_b:String(fields.sendB-reserveB),
       virtual_a:String(fields.virtualA),virtual_b:String(fields.virtualB),liquidity:String(liquidity),
       opening_fee_ppb:a.opening_fee_ppb,protocol_rate_ppb:String(protocolRate(fields.cliff)),
-      fee_mode:fields.mode,compound_bps:fields.compound,adjustable:fields.adjustable,activation_unix:String(fields.activation),
+      quote_mint:a.mint_b,fee_mint:a.mint_b,fee_mode:opened.terms.mode,compound_bps:fields.compound,adjustable:fields.adjustable,activation_unix:String(fields.activation),
       warnings:[...infoA.warnings,...infoB.warnings,...(fields.adjustable ?
         ["The sole fully unlocked position can change the reserves and price."] : [])],
       review_url:site+"#create",scope:"Flat-rate pool preview. Creation needs wallet-generated accounts on the site."};
@@ -128,13 +128,13 @@ export function actionTools(ctx) {
     tool("list_new_pairs","Recent finalized Lean v2 pool openings, newest first, with verified current reserves and a coverage window.",
       {limit:integer(1,19,"Maximum number of pairs. Defaults to 10.")},recent,[]),
     ...routeTools(shared),
-    tool("preview_v2_pool","Preview creation of a two-mint v2 pool at a flat rate. No mint or pool is created.",
-      {mint_a:keyArg("First token mint."),mint_b:keyArg("Different second mint."),
+    tool("preview_v2_pool","Preview a new flat-rate v2 pool. LP and protocol fees accrue in the quote token (mint_b) on both swap directions. No pool is created.",
+      {mint_a:keyArg("Base token mint."),mint_b:keyArg("Quote and fee mint. Use wrapped SOL here for SOL quotes."),
         send_a:unitsArg("Token A deposit in base units.",true),send_b:unitsArg("Token B deposit in base units.",true),
         opening_fee_ppb:unitsArg("Parts per billion from 500000 through 890000000."),
         virtual_a:unitsArg("Virtual A reserve.",true),virtual_b:unitsArg("Virtual B reserve.",true),
         activation_unix:unitsArg("Unix seconds within 31 days. Omit or use 0 for immediate swaps.",true),
-        fee_mode:integer(0,2,"0 for output fees, 1 for token B fees, 2 for compounding."),
+        fee_mode:integer(1,2,"1 collects quote fees (default). 2 also reinvests a share of LP fees."),
         compound_bps:integer(0,10000,"LP fee fraction reinvested in mode 2."),
         adjustable:{type:"boolean",enum:[false,true],description:"Allow reserve changes by the sole unlocked position."}},
       preview,["mint_a","mint_b","send_a","send_b","opening_fee_ppb"]),
