@@ -1,3 +1,4 @@
+import { createMetrics } from "./v2metrics.mjs";
 import { createV2Index } from "./v2index.mjs";
 import { createMarketStream } from "./v2stream.mjs";
 import { createTokenCache } from "./tokenCache.mjs";
@@ -585,6 +586,13 @@ function slot(table, ip, res, most, each) {
 // progress for 75 s (an answer nobody reads) is closed
 const v2Index = createV2Index({ upstream, prices:mints => tokenInfo(mints, false),
   enabled:process.env.AMM_HISTORY_DISABLED === "1" ? false : undefined });
+const metrics=v2Index && createMetrics({upstream});
+if (metrics) {
+  const update=()=>metrics.refresh().catch(()=>console.warn("Historical v2 metrics refresh incomplete"));
+  const timer=setTimeout(update,10000);
+  timer.unref();
+  setInterval(update,180000).unref();
+}
 const streams={all:0,by:new Map()};
 const markets=v2Index && createMarketStream({index:v2Index,upstream,upstreamUrl:UPSTREAM});
 if (v2Index) {
@@ -610,7 +618,7 @@ const server = http.createServer({ requestTimeout: 30000, connectionsCheckingInt
         if(status!==200)send(res,status,{error:"Market stream unavailable"});
         return;
       }
-      const { status, body } = v2Index.get(url);
+      const { status, body } = url.pathname === "/v2/metrics" ? metrics.get(url) : v2Index.get(url);
       return send(res, status, body, "application/json", status === 200 ? "public, max-age=10" : "no-store");
     }
     if (url.pathname === "/pools" && req.method === "GET") return send(res, 200, await poolsBody(), "application/json", "public, max-age=5");

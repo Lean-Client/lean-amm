@@ -1,6 +1,6 @@
 # Lean AMM v2 history and live token pages
 
-The read-only v2 routes use one shared finalized snapshot. A refresh runs at startup and once a minute. A timer cannot overlap a refresh. Requests never start RPC work, and data older than three minutes returns 503. The server publishes pool state and history together. A history error leaves the pool view available with its own slot. Readers must treat missing history as unknown.
+The recent activity, chart, volume, position and pool routes use one shared finalized snapshot. A refresh runs at startup and once a minute. A timer cannot overlap a refresh. Requests never start RPC work, and data older than three minutes returns 503. The server publishes pool state and history together. A history error leaves the pool view available with its own slot. Readers must treat missing history as unknown.
 
 The server checks the pinned mainnet program and deployed bytes on each refresh. Only finalized transactions up through the verified slot are included. Legacy, v0 and v1 transactions are supported. A missing response or an undecodable swap creates a coverage gap. Do not use partial volume as a full-day total. To run without the v2 reads set the server option `AMM_HISTORY_DISABLED=1` before launch.
 
@@ -21,6 +21,16 @@ All addresses use base58. Amounts and on-chain counters use decimal strings of r
 | `/v2/volume` | Required Unix seconds `start` and `end` | Mint totals over the half-open interval from start up to, excluding, end. |
 
 Pool and position pages default to 50 rows, up to 100. Use `nextAfter` as the next page's `after` with the same filters. A new refresh can change later pages.
+
+## Historical swaps for indexers
+
+`GET /v2/metrics?start=1797465600&end=1797552000&offset=0` returns finalized Lean AMM v2 swaps for December 17, 2026 UTC. Use Unix seconds with an inclusive start and exclusive end. Follow `nextOffset` in increments of 500 with the same timestamps until it is null. A complete quiet interval has `total: 0`. HTTP 503 means the end is beyond the last verified bank or the archive is unavailable. Retry later. Invalid arguments return 400.
+
+Each row is one v2 swap identified by its transaction signature and flattened instruction index, including calls from routers. Amounts are raw decimal strings. Count one side of a swap for volume. Use `amountIn` for gross input or `grossOut` for the pre-fee output when only that side is priceable. In units of `feeMint`, the trader pays `fee`, the protocol accrues `protocol` and LPs earn the difference. The LP portion includes any amount compounded back into the pool. Issuer transfer taxes, subsequent protocol withdrawals and Fair Launch settlement fees are separate.
+
+The background reader verifies the program deployment, queries successful finalized transactions in execution order, checks coverage against the signature list and replays each pool from creation. It compares real and virtual reserves, liquidity, protocol fee counters and dynamic fee state with one finalized pool scan. A successful refresh appends swaps atomically and establishes the next checkpoint. A failed update keeps prior verified intervals readable. The historical reader refreshes every three minutes independently of the live stream. Requests never trigger RPC calls.
+
+The archive requires Node 22.13 or later with built-in SQLite and a Solana RPC provider supporting `getTransactionsForAddress` including v1 transaction data. Its temporary database is rebuilt from chain at startup. Run `node --test --test-concurrency=1 test/*.mjs` from the server directory for offline coverage, replay and stream checks.
 
 ## Live display
 
