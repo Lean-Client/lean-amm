@@ -320,7 +320,7 @@ function summarize(state, launch, launches, indexedThrough, info, pricedAt) {
 
 // The application should cache the returned report and retain its last known
 // good value when an upstream is unavailable. The archive cursor is exclusive.
-export async function loadRevenue({ fetchImpl = fetch, now = Date.now(), previous, rpc, bootstrap = true } = {}) {
+export async function loadRevenue({ fetchImpl = fetch, now = Date.now(), previous, rpc, bootstrap = true, forDisplay = false } = {}) {
   const signal = AbortSignal.timeout(20000);
   const get = async url => {
     try {
@@ -334,7 +334,10 @@ export async function loadRevenue({ fetchImpl = fetch, now = Date.now(), previou
   const [probe,index] = await Promise.all([trades(get,END-1,END),get(sources.presales)]);
   const launch = settlements(index, now);
   const end = Math.min(probe.indexedThrough, launch.through, Math.floor(now/1000));
-  check(end >= state.end && end >= Math.floor(now/1000)-3600, "Stale AMM metrics");
+  // Only the public dashboard may show a delayed, explicitly dated snapshot.
+  // Keep the same exclusive cutoff for both sources and all verification checks.
+  const age = Math.floor(now/1000) - end;
+  check(end >= state.end && age <= (forDisplay ? 86400 : 3600), "Stale AMM metrics");
   await append(get,state,end);
   let launches = launch.rows.filter(r => Date.parse(r.settledAt) < end * 1000);
   if (rpc) launches = await verifyLaunchPayments({launches,rpc});
@@ -347,6 +350,7 @@ export async function loadRevenue({ fetchImpl = fetch, now = Date.now(), previou
     for (const id of ids) info[id] = page[id];
   }
   const report = summarize(state,launch,launches,probe.indexedThrough,info,now);
+  if (forDisplay) report.stale = age > 3600;
   checkpoints.set(report,state);
   return report;
 }

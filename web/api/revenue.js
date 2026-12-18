@@ -1,5 +1,6 @@
 // Fixed read-only snapshot. This server has no signer, writable user input
 // or path to the separately installed collection worker.
+import {getCache} from "@vercel/functions";
 import {readReport} from "../treasury/status.mjs";
 import {Connection} from "@solana/web3.js";
 import {loadRevenue,verifyLaunchPayments} from "../treasury/revenue.mjs";
@@ -37,12 +38,12 @@ export function combine(r,claims,buybacks) {
     if(token.priceUsd!=null)sum+=Number(amount)/10**token.decimals*token.priceUsd;
     return {...token,claimableRaw:claims?String(amount):null};
   });
-  return {...r,tokens,buybacks,claimableUsd:claims?sum:null,stale:false};
+  return {...r,tokens,buybacks,claimableUsd:claims?sum:null,stale:r.stale===true};
 }
 
 async function refresh(){
   const [r,claims,buys]=await Promise.all([
-    retry(()=>loadRevenue({previous:report})),
+    retry(()=>loadRevenue({previous:report,forDisplay:true})),
     retry(()=>inspectClaims(c)).catch(()=>null),
     retry(chain).catch(()=>null)
   ]);
@@ -55,8 +56,29 @@ async function refresh(){
   const result=combine(r,claims,buys);
   result.launches=r.launches.map(l=>receipts.get(l.sale)??l);
   result.coverage={...r.coverage,verifiedPayments:result.launches.filter(l=>l.verified).length};
+  // This copy survives cold starts while the historical index rebuilds. It
+  // never seeds the private replay cursor or the separately signed heartbeat.
+  await rememberSnapshot(result).catch(()=>{});
   until=Date.now()+(buys && claims ? 60000:10000);
   return cached=result;
+}
+
+const snapshots=()=>getCache({namespace:"lean-revenue"});
+const snapshotKey="dashboard-v1";
+export async function rememberSnapshot(result,store=snapshots()) {
+  const prior=await store.get(snapshotKey);
+  if (prior && Date.parse(prior.asOf)>=Date.parse(result.asOf)) return;
+  await store.set(snapshotKey,result,{name:"Revenue history",ttl:86400});
+}
+
+export function previousSnapshot(value,now=Date.now()) {
+  const age=now-Date.parse(value?.asOf);
+  if (!(age>=0 && age<86400000) || value.version!==1 || !Array.isArray(value.daily) ||
+      !Array.isArray(value.tokens) || !Array.isArray(value.launches)) return null;
+  // Never present cached amounts as the current spendable wallet balance.
+  return {...value,stale:true,claimableUsd:null,
+    tokens:value.tokens.map(t=>({...t,claimableRaw:null})),
+    buybacks:value.buybacks ? {...value.buybacks,heldRaw:null} : null};
 }
 
 export default async function handler(req,res) {
@@ -68,11 +90,15 @@ export default async function handler(req,res) {
   const automation=await readReport().catch(()=>null);
   try{
     if(Date.now()>=until)await (loading??=refresh().finally(()=>{loading=null}));
-    res.setHeader("Cache-Control","public, max-age=20, s-maxage=60, stale-while-revalidate=120");
+    res.setHeader("Cache-Control",cached.stale ? "public, max-age=10, s-maxage=30" :
+      "public, max-age=20, s-maxage=60, stale-while-revalidate=120");
     return res.status(200).json({...cached,automation});
   }catch{
     res.setHeader("Cache-Control","no-store");
-    if(cached && Date.now()-Date.parse(cached.asOf)<86400000)return res.status(200).json({...cached,automation,stale:true});
+    const local=previousSnapshot(cached);
+    const shared=await Promise.resolve().then(()=>snapshots().get(snapshotKey)).then(v=>previousSnapshot(v)).catch(()=>null);
+    const fallback=shared && (!local || shared.asOf>local.asOf) ? shared : local;
+    if(fallback)return res.status(200).json({...fallback,automation});
     return res.status(503).json({error:"Revenue snapshot unavailable."});
   }
 }

@@ -194,3 +194,49 @@ test("the public AMM history reproduces the embedded checkpoint", {skip:process.
   assert.deepEqual(replay.tokens,expected.tokens);
   assert.equal(replay.coverage.swaps,expected.coverage.swaps);
 });
+
+test("dashboard can show a delayed common cutoff without relaxing payment or coverage checks",async()=>{
+  function lag(hours) {
+    const later=now+hours*3600000;
+    const launches=index();
+    launches.at=later;
+    const clock=Buffer.alloc(40);
+    clock.writeBigInt64LE(BigInt(later/1000),32);
+    launches.preview.accounts[0][3]=clock.toString("base64");
+    const sale=key(81), extra={...INITIAL_PAYMENTS[0],settledAt:new Date(now).toISOString()};
+    launches.addresses.push(sale);
+    launches.preview.accounts.push([sale,extra.program,"0",saleBytes(extra).toString("base64")]);
+    return {...api({launches,rows:[swap()],end:cutoff+2}),now:later};
+  }
+  await assert.rejects(loadRevenue(lag(4)),/Stale AMM/);
+  await assert.rejects(loadRevenue({...lag(24),forDisplay:true}),/Stale AMM/);
+  const report=await loadRevenue({...lag(4),forDisplay:true});
+  assert.equal(report.stale,true);
+  assert.equal(report.asOf,new Date((cutoff+1)*1000).toISOString());
+  assert.equal(report.coverage.swaps,5026);
+  assert.equal(report.launches.length,4);
+  const next=await loadRevenue({...lag(0),previous:report,forDisplay:true});
+  assert.equal(next.stale,false);
+  assert.equal(next.coverage.swaps,5026);
+  await assert.rejects(loadRevenue({...api({end:cutoff+2,rows:[swap()],mutate:p=>p.trades.pop()}),
+    forDisplay:true}),/Incomplete AMM/);
+});
+
+test("cold-start fallback retains the newest complete snapshot and drops time-sensitive balances",async()=>{
+  const {combine,rememberSnapshot,previousSnapshot}=await import("../api/revenue.js");
+  const snap=combine(await loadRevenue(api()),[{mint:SOL,amount:1000000000n}],{heldRaw:"30",boughtRaw:"23"});
+  const db=new Map(), store={get:k=>db.get(k),set:(k,v)=>db.set(k,v)};
+  await rememberSnapshot(snap,store);
+  await rememberSnapshot({...snap,asOf:new Date(0).toISOString()},store);
+  const recovered=previousSnapshot([...db.values()][0],now);
+  assert.equal(recovered.stale,true);
+  assert.equal(recovered.asOf,snap.asOf);
+  assert.equal(recovered.totalUsd,snap.totalUsd);
+  assert.equal(recovered.buybacks.boughtRaw,"23");
+  assert.equal(recovered.buybacks.heldRaw,null);
+  assert.equal(recovered.claimableUsd,null);
+  assert.ok(recovered.tokens.every(t=>t.claimableRaw===null));
+  assert.equal(previousSnapshot(snap,now+86400000),null);
+  assert.equal(previousSnapshot({...snap,asOf:"invalid"},now),null);
+  assert.equal(combine({...snap,stale:true},null,null).stale,true);
+});

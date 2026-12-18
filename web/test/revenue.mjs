@@ -191,6 +191,18 @@ try {
   assert.equal(await text("rvAvailable"), "5.2251 SOL");
   assert.match(await text("rvAutoTimes"), /Dec 18, 12:00 UTC/);
   assert.equal(reads,before+1);
+  snapshot=null;
+  await show();
+  for (const [delay,stale] of [[60000,true],[90000,false]]) {
+    snapshot={...data,stale};
+    const refresh=page.waitForResponse("https://fixture.invalid/api/revenue");
+    await page.clock.fastForward(delay);
+    await refresh;
+    await page.waitForFunction(()=>!document.getElementById("rvRefresh").disabled);
+    assert.equal(await text("rvTotal"),"$198.00");
+    assert.equal(await page.locator("#rvNotice").isVisible(),stale);
+    if(stale)assert.match(await text("rvNotice"),/delayed.*Dec 18, 12:00 UTC/);
+  }
   assert.deepEqual(errors,[]);
   console.log("Revenue UI passed on desktop, tablet, 390px and 320px with offline fixtures.");
 } finally {

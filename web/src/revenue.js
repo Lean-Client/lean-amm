@@ -127,15 +127,20 @@ function refreshAfterCheck() {
   deferred = false;
   const now = Date.now(), check = Date.parse(report?.automation?.checkedAt);
   const next = Date.parse(report?.automation?.nextCheckAt);
-  if (!(check <= now && next > check && next <= check + HEARTBEAT_LIMIT && next + 60000 > now)) return;
+  const scheduled = check <= now && next > check && next <= check + HEARTBEAT_LIMIT && next + 60000 > now;
+  if (!scheduled && !report?.stale) return;
+  scheduleRefresh(report?.stale ? 90000 : next + 60000 - now);
+}
+
+function scheduleRefresh(ms) {
   refreshTimer = setTimeout(() => {
     if (document.hidden) deferred = true;
     else refresh();
-  }, next + 60000 - now);
+  }, ms);
 }
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && report) {
-    automation();
+  if (!document.hidden) {
+    if (report) automation();
     if (deferred) refresh();
   }
 });
@@ -307,9 +312,9 @@ function draw(data) {
   set("rvSources", Number.isSafeInteger(coverage?.swaps) && Number.isSafeInteger(coverage.settled)
     ? `Data covers ${coverage.swaps.toLocaleString("en-US")} AMM v2 swaps and ${coverage.settled} Fair Launch settlements.`
     : "");
-  set("rvTime", "Updated " + stamp(data.asOf));
+  set("rvTime", "Revenue through " + stamp(data.asOf));
   $("rvNotice").hidden = !data.stale;
-  set("rvNotice", data.stale ? "Showing the last available snapshot. Newer activity may be missing." : "");
+  set("rvNotice", data.stale ? "Revenue updates are delayed. Showing verified activity through " + stamp(data.asOf) + ". Retrying automatically." : "");
   automation();
   chart();
   records();
@@ -344,6 +349,7 @@ async function refresh() {
     $("rvNotice").innerHTML = (report ? "Refresh failed. Showing the previous snapshot." : "Could not load revenue right now.") +
       ' <button type="button">Try again</button>';
     $("rvNotice").querySelector("button").onclick = refresh;
+    scheduleRefresh(60000);
   } finally { btn.disabled = false; }
 }
 $("rvRefresh").onclick = refresh;
