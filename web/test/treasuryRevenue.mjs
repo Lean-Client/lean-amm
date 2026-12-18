@@ -241,7 +241,7 @@ test("cold-start fallback retains the newest complete snapshot and drops time-se
   assert.equal(combine({...snap,stale:true},null,null).stale,true);
 });
 
-test("only the display accepts the exact native refund from a proven bundled claim",async()=>{
+test("only an exactly reconstructed native receipt refund can accompany a finalized payment",async()=>{
   const {verifyReportedPayment}=await import("../treasury/revenue.mjs");
   const row=INITIAL_PAYMENTS[0], receipt=key(34), owner=key(35), deposit="4".repeat(88);
   const total=BigInt(row.acceptedRaw)+321n;
@@ -251,7 +251,7 @@ test("only the display accepts the exact native refund from a proven bundled cla
   for(let n=BigInt("0x"+buf.toString("hex"));n;n/=58n)encoded=alphabet[Number(n%58n)]+encoded;
   const make=(mutate=()=>{})=>{
     const prev={slot:9,transaction:{signatures:[deposit],message:{
-      accountKeys:[row.sale,receipt,owner,row.program],
+      accountKeys:[row.sale,receipt,owner,row.program,String(PublicKey.default)],
       instructions:[{accounts:[0,1,2,4],programIdIndex:3,data:encoded}]}},
       meta:{err:null,innerInstructions:[],preBalances:[0],postBalances:[Number(total)]}};
     const history=[{signature:row.signature,slot:10,err:null},{signature:deposit,slot:9,err:null}];
@@ -273,20 +273,38 @@ test("only the display accepts the exact native refund from a proven bundled cla
       if(method==="getTransaction" && args[0]===deposit)return prev;
       if(method!=="getMultipleAccounts")return base(method,args);
       const d=saleBytes(row);
+      pk(key(37)).toBuffer().copy(d,48);
+      pk(key(38)).toBuffer().copy(d,16);
       d.writeBigUInt64LE(321n,288);
       return {value:[{owner:row.program,data:[d.toString("base64"),"base64"],executable:false}]};
     };
   };
   assert.equal((await verifyReportedPayment(row,make())).buybackPaidRaw,row.buybackRaw);
-  await assert.rejects(verifyLaunchPayments({launches:[row],rpc:make()}),/verify finalized/);
+  const [proof]=await verifyLaunchPayments({launches:[row],rpc:make()});
+  assert.equal(proof.buybackPaidRaw,row.buybackRaw);
+  assert.equal(proof.treasuryPaidRaw,row.treasuryRaw);
+  const {credit,empty,available}=await import("../../treasury/ledger.mjs");
+  const journal=empty();
+  credit(journal,[proof,proof]);
+  assert.equal(available(journal),BigInt(row.buybackRaw));
+  assert.equal(journal.sales.length,1);
   for(const mutate of [
     ({t})=>t.meta.preBalances[1]--, ({t})=>t.meta.preBalances[1]++,
     ({t})=>t.meta.postBalances[3]--, ({t})=>t.meta.postBalances[4]++,
     ({t})=>t.meta.postBalances[5]++, ({claim})=>claim.data="7", ({claim})=>claim.accounts[2]=8,
     ({history})=>history.pop(), ({history})=>history.push(history[1]),
     ({prev})=>prev.meta.err={}, ({prev})=>prev.meta.postBalances[0]--,
-    ({prev})=>prev.transaction.message.instructions[0].data="6"
-  ])assert.equal(await verifyReportedPayment(row,make(mutate)),null);
+    ({prev})=>prev.transaction.message.instructions[0].data="6",
+    ({t})=>t.transaction.message.instructions.push({programIdIndex:2,accounts:[3],data:"6"}),
+    ({t})=>t.meta.innerInstructions.push({instructions:[{programIdIndex:6,accounts:[4]}]}),
+    ({claim})=>claim.accounts[4]=9, ({claim})=>claim.accounts[5]=8,
+    ({prev})=>prev.transaction.message.instructions[0].accounts[3]=3,
+    ({prev})=>prev.slot++, ({history})=>history[0].slot++, ({history})=>history[1].err={},
+    ({t})=>t.transaction.message.instructions.reverse()
+  ]){
+    assert.equal(await verifyReportedPayment(row,make(mutate)),null);
+    await assert.rejects(verifyLaunchPayments({launches:[row],rpc:make(mutate)}),/verify finalized/);
+  }
 });
 
 test("a failed receipt is isolated and finalized evidence is reused only for identical terms",async()=>{

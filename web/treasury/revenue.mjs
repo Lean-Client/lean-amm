@@ -201,7 +201,8 @@ function finalize(data) {
 
 // A native finalize may be followed by ClaimSol in the same transaction.
 // Reconstruct the closed receipt from finalized ContributeSol instructions.
-// Only the public report uses this path. The worker has its own spending checks.
+// Require one isolated Finalize + ClaimSol and both exact fee credits.
+// The refund only explains a debit. It never increases spendable revenue.
 async function bundledRefund(row, saleData, tx, keys, finalizeIx, rpc) {
   const raised = saleData.readBigUInt64LE(256), accepted = BigInt(row.acceptedRaw);
   const outer = tx.transaction.message.instructions;
@@ -210,19 +211,24 @@ async function bundledRefund(row, saleData, tx, keys, finalizeIx, rpc) {
   check(!row.tokenProgram && raised > accepted && actions.length === 2 && actions[0] === finalizeIx &&
     !tx.meta.innerInstructions.some(group => group.instructions.some(ix =>
       touches(ix) && keys[ix.programIdIndex] === row.program)));
+  const other = [...outer.filter(ix => ix !== finalizeIx), ...tx.meta.innerInstructions.flatMap(g => g.instructions)];
+  check(!other.some(ix => ix.accounts.some(i => keys[i] === TREASURY || keys[i] === BUYBACK)));
   const claim = actions[1];
   check(keys[claim.programIdIndex] === row.program && claim.data === "6" && claim.accounts.length === 8);
   const [sale, receipt, owner] = claim.accounts.map(i => keys[i]);
+  check(keys[claim.accounts[4]] === at(saleData,48) && keys[claim.accounts[5]] === at(saleData,16));
   check(sale === row.sale && key(receipt) && key(owner) && new Set([sale,receipt,owner,TREASURY,BUYBACK]).size === 5 &&
     tx.meta.preBalances[claim.accounts[1]] > 0 && tx.meta.postBalances[claim.accounts[1]] === 0);
   const opts = {commitment:"finalized"};
   const history = await rpc("getSignaturesForAddress", [receipt, {...opts, limit:10}]);
-  check(history.length > 1 && history.length < 10 && history[0].signature === tx.transaction.signatures[0] &&
+  check(Number.isSafeInteger(tx.slot) && tx.slot > 0 && Array.isArray(history) &&
+    history.length > 1 && history.length < 10 && history[0].signature === tx.transaction.signatures[0] &&
     history[0].err === null && history[0].slot === tx.slot && new Set(history.map(r=>r.signature)).size === history.length);
   let contributed = 0n;
   for (const entry of history.slice(1)) {
+    check(sig(entry.signature) && Number.isSafeInteger(entry.slot) && entry.slot > 0 && entry.slot < tx.slot &&
+      entry.err !== undefined);
     if (entry.err !== null) continue;
-    check(sig(entry.signature) && entry.slot < tx.slot);
     const prev = await rpc("getTransaction", [entry.signature, {...opts, encoding:"json", maxSupportedTransactionVersion:1}]);
     check(prev?.meta?.err === null && prev.transaction.signatures[0] === entry.signature && prev.slot === entry.slot);
     const message = prev.transaction.message, extra = prev.meta.loadedAddresses;
@@ -231,7 +237,8 @@ async function bundledRefund(row, saleData, tx, keys, finalizeIx, rpc) {
       .filter(ix => names[ix.programIdIndex] === row.program && names[ix.accounts[1]] === receipt);
     check(calls.length === 1);
     const ix = calls[0];
-    check(names[ix.accounts[0]] === sale && names[ix.accounts[2]] === owner && /^[1-9A-HJ-NP-Za-km-z]{1,13}$/.test(ix.data));
+    check(names[ix.accounts[0]] === sale && names[ix.accounts[2]] === owner &&
+      names[ix.accounts[3]] === String(PublicKey.default) && /^[1-9A-HJ-NP-Za-km-z]{1,13}$/.test(ix.data));
     let data = 0n;
     for (const ch of ix.data) data = data*58n + BigInt(alphabet.indexOf(ch));
     check((data >> 64n) === 2n && ix.data[0] !== "1");
@@ -246,7 +253,7 @@ async function bundledRefund(row, saleData, tx, keys, finalizeIx, rpc) {
   return refund;
 }
 
-async function confirmPayments(launches, rpc, display = false) {
+async function confirmPayments(launches, rpc) {
   const opts = { commitment:"finalized" };
   check(Array.isArray(launches) && launches.length <= 100 && new Set(launches.map(r => r.sale)).size === launches.length);
   if (!launches.length) return [];
@@ -309,7 +316,7 @@ async function confirmPayments(launches, rpc, display = false) {
     check(t === BigInt(row.treasuryRaw) && b === BigInt(row.buybackRaw));
     const excess = -delta(source) - BigInt(row.acceptedRaw);
     if (excess !== 0n) {
-      check(display && excess > 0n && row.mint === SOL);
+      check(excess > 0n && row.mint === SOL);
       check(excess === await bundledRefund(row,accounts.get(row.sale).data,tx,keys,finalizers[0],rpc));
     }
     confirmed.push({ ...row, signature, verified:true, treasuryPaidRaw:String(t), buybackPaidRaw:String(b) });
@@ -320,7 +327,7 @@ async function confirmPayments(launches, rpc, display = false) {
 // Isolate each receipt so an unavailable proof never hides its neighbors.
 export async function verifyReportedPayment(launch, rpc) {
   try {
-    const [confirmed] = await confirmPayments([launch], rpc, true);
+    const [confirmed] = await confirmPayments([launch], rpc);
     return confirmed;
   } catch {
     return null;
