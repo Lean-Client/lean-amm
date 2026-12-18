@@ -1,0 +1,84 @@
+<div class="rv" id="revenue">
+  <div class="rv-heading">
+    <h1>Revenue &amp; buybacks</h1>
+    <div class="rv-update">
+      <span id="rvTime" role="status">Reading finalized activity…</span>
+      <button class="iconbtn" id="rvRefresh" type="button" title="Refresh revenue" aria-label="Refresh revenue">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.6 7M20 4v6h-6"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="rv-notice" id="rvNotice" role="alert" hidden></div>
+  <div class="rv-grid">
+    <section class="card rv-overview" aria-labelledby="rvRevenueTitle">
+      <div class="rv-inline">
+        <h2 id="rvRevenueTitle">Gross protocol revenue</h2>
+        <div class="rv-switch" role="group" aria-label="Chart view">
+          <button type="button" id="rvPeriodic" aria-pressed="true">Daily</button>
+          <button type="button" id="rvCumulative" aria-pressed="false">Cumulative</button>
+        </div>
+      </div>
+      <div class="rv-number" id="rvTotal">—</div>
+      <p class="rv-note" id="rvCoverage">All time · Estimated USD</p>
+      <div class="rv-breakdown">
+        <div><span><i class="rv-blue"></i>AMM v2</span><b id="rvAmm">—</b></div>
+        <div><span><i class="rv-mint"></i>Fair Launch</span><b id="rvLaunch">—</b></div>
+      </div>
+      <div id="rvChart" role="group" aria-label="Protocol revenue by source in USD">
+        <p class="rv-empty">Loading revenue history…</p>
+      </div>
+      <p class="rv-note" id="rvPricing"></p>
+    </section>
+
+    <div class="rv-side">
+      <section class="card rv-buyback" aria-labelledby="rvBoughtTitle">
+        <div class="rv-inline">
+          <h2 id="rvBoughtTitle">LEAN bought</h2>
+          <a id="rvWallet" hidden target="_blank" rel="noopener noreferrer">Wallet ↗</a>
+        </div>
+        <div class="rv-number" id="rvBought">—</div>
+        <p class="rv-note" id="rvSince">Finalized Jupiter purchases</p>
+        <div class="rv-held">
+          <span>LEAN held</span><strong id="rvHeld">—</strong>
+        </div>
+        <button class="rv-jump" type="button" data-ledger="trades">View buybacks <span aria-hidden="true">→</span></button>
+      </section>
+      <section class="card rv-claim" aria-labelledby="rvClaimTitle">
+        <div>
+          <h2 id="rvClaimTitle">Claimable AMM fees</h2>
+          <div class="rv-number" id="rvClaim">—</div>
+        </div>
+        <button class="rv-jump" type="button" data-ledger="tokens">By token <span aria-hidden="true">↓</span></button>
+      </section>
+    </div>
+  </div>
+
+  <section class="card rv-ledger" id="rvLedger" aria-label="Revenue and buyback records" tabindex="-1">
+    <div class="rv-tabs" role="group" aria-label="Records">
+      <button type="button" data-ledger="tokens" aria-pressed="true">Earned tokens</button>
+      <button type="button" data-ledger="trades" aria-pressed="false">Buybacks</button>
+      <button type="button" data-ledger="launches" aria-pressed="false">Settlements</button>
+    </div>
+    <div id="rvRecords"><p class="rv-empty">Loading token balances…</p></div>
+    <div class="rv-pagination" id="rvPages" hidden>
+      <span id="rvPageStatus" role="status"></span>
+      <button type="button" id="rvBack">Previous</button>
+      <button type="button" id="rvNext">Next</button>
+    </div>
+  </section>
+
+  <details class="rv-method">
+    <summary>How these numbers are calculated</summary>
+    <div>
+      <p><strong>Protocol revenue.</strong> AMM v2 counts the protocol share of swap fees at execution. LP earnings and transfer taxes are excluded. Fair Launch fees are 5% of accepted contributions when a sale settles. Refunded amounts generate no revenue. Settlement records show the amounts allocated to the treasury and buyback wallet. A separate received amount appears when a verified transfer differs.</p>
+      <p><strong>Claimable fees.</strong> These are AMM protocol fees still in pool vaults. They are already included in revenue. Claiming them does not increase the total.</p>
+      <p><strong>Allocation.</strong> Half of collected AMM SOL fees is reserved for liquidity in the buyback wallet. Fair Launch splits its fee between the treasury and the buyback wallet at settlement. The buyback program uses the other half of AMM SOL fees and the buyback share of SOL raises, after transaction costs. Purchased LEAN stays in the wallet.</p>
+      <p><strong>Buybacks.</strong> Purchases count finalized Jupiter swaps into LEAN by the linked wallet. The wallet balance also reflects transfers. Moving funds into the wallet does not count as a buyback.</p>
+      <p><strong>Pricing.</strong> USD estimates use current token prices, including for earlier activity. Amounts without prices remain in the token records. Raw units mean the mint’s decimal precision is unavailable. SOL includes wrapped SOL. Dates use UTC.</p>
+      <p id="rvSources"></p>
+      <p><a href="/docs/amm#v2-fees">AMM fee rules ↗</a> &nbsp; <a href="/docs#launch-fee">Fair Launch fees ↗</a> &nbsp; <a href="/api/revenue" target="_blank" rel="noopener">View JSON ↗</a></p>
+    </div>
+  </details>
+  <noscript>Enable JavaScript to view the dashboard or <a href="/api/revenue">read the revenue data</a>.</noscript>
+</div>

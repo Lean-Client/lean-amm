@@ -1,0 +1,196 @@
+// Offline by default. TREASURY_LIVE=1 also rebuilds the AMM checkpoint
+// directly from the public finalized index, without an RPC or a wallet.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { PublicKey, SYSVAR_CLOCK_PUBKEY } from "@solana/web3.js";
+import { V2_PROGRAM, V2_GENESIS } from "../src/v2deployment.js";
+import { releases, saleAuthority, extended, ownToken, USDC } from "../src/presaleWire.js";
+import { SOL, LEAN } from "../src/dayPrices.js";
+import { loadRevenue, verifyLaunchPayments, TREASURY, BUYBACK, INITIAL_PAYMENTS } from "../treasury/revenue.mjs";
+
+const cutoff = 1797570200, now = (cutoff+600)*1000;
+const key = n => String(new PublicKey(Buffer.alloc(32,n)));
+const pk = k => new PublicKey(k);
+const asset = (mint,symbol,decimals,usd) => ({mint,symbol,decimals,usd});
+const feeless = "7HaEjhEbuwvtFmXMQCPAFzUDztnGkRkA3GLpapTYf2Ti", rtm = "GSCcgumuunx1zS6MyGANdspuq2mMKjouZvo3oP6PQV8R";
+// Dec 18 CSV reference prices allow exact regression checks without relying on a changing market.
+const info = {
+  [SOL]:asset(SOL,"SOL",9,55.39228200831566),
+  [feeless]:asset(feeless,"FEELESS",6,0.00002401350777174097),
+  [LEAN]:asset(LEAN,"LEAN",6,0.0006852547134969459),
+  [rtm]:asset(rtm,"RTM",6,0.015714812032984804),
+};
+function saleBytes(row, state=2) {
+  const d=Buffer.alloc(744);
+  d.write("LLAUNCH1");
+  d[10]=releases.get(row.program).venue;
+  d[11]=state;
+  d[13]=9;
+  d.writeBigUInt64LE(10n,208);
+  d.writeBigUInt64LE(BigInt(row.acceptedRaw),216);
+  d.writeBigUInt64LE(BigInt(row.acceptedRaw)+321n,256); // excess is refunded, never fee-bearing
+  d.writeBigUInt64LE(BigInt(row.acceptedRaw),272);
+  d.writeBigUInt64LE(BigInt(Date.parse(row.settledAt)/1000),280);
+  return d;
+}
+function index() {
+  const accounts=[], addresses=[];
+  const clock=Buffer.alloc(40);
+  clock.writeBigInt64LE(BigInt(now/1000),32);
+  const add=(pubkey,owner,d)=>accounts.push([pubkey,owner,"0",d.toString("base64")]);
+  add(String(SYSVAR_CLOCK_PUBKEY),key(1),clock);
+  for(const row of INITIAL_PAYMENTS) {
+    addresses.push(row.sale);
+    add(row.sale,row.program,saleBytes(row));
+  }
+  for(const state of [1,3]){
+    addresses.push(key(state));
+    add(key(state),INITIAL_PAYMENTS[0].program,saleBytes(INITIAL_PAYMENTS[0],state));
+  }
+  return {version:1,cluster:"mainnet-beta",at:now,addresses,programs:[...releases.keys()],preview:{accounts}};
+}
+const swap=(instruction=0,overrides={})=>({ time:cutoff+1, slot:100, instruction, signature:INITIAL_PAYMENTS[0].signature,
+  pool:key(70), mintIn:LEAN, mintOut:SOL, feeMint:SOL, fee:"999", protocol:"17", ...overrides });
+function api({ rows=[], end=cutoff, launches=index(), prices=info, mutate }={}) {
+  const calls=[];
+  const fetchImpl=async url=>{
+    const u=new URL(url);
+    calls.push(u);
+    if (u.pathname==="/api/presales") return Response.json(launches);
+    if (u.pathname==="/token-info") return Response.json(prices);
+    assert.equal(u.pathname,"/v2/metrics");
+    const start=+u.searchParams.get("start"), through=+u.searchParams.get("end"), offset=+u.searchParams.get("offset");
+    const all=rows.filter(t=>t.time>=start && t.time<through);
+    const page={version:2,program:V2_PROGRAM,offset,start,end:through,indexedThrough:end,total:all.length,
+      trades:all.slice(offset,offset+500),nextOffset:offset+500<all.length?offset+500:null};
+    if(start>=cutoff) mutate?.(page);
+    return Response.json(page);
+  };
+  return {fetchImpl,calls,now};
+}
+
+test("Dec 18 checkpoint matches the CSV across all assets, excluding LP and refunded contributions",async()=>{
+  const result=await loadRevenue(api());
+  assert.equal(result.coverage.swaps,5025);
+  assert.equal(result.coverage.sales,6);
+  assert.equal(result.coverage.settled,4);
+  assert.equal(result.coverage.verifiedPayments,4);
+  assert.equal(result.asOf,"2026-12-18T05:03:19.000Z");
+  assert.deepEqual(Object.fromEntries(result.tokens.map(t=>[t.symbol,t.ammRaw])),{
+    SOL:"2934346244",FEELESS:"5857593308",LEAN:"268698321",RTM:"77468765",
+  });
+  assert.equal(result.tokens.find(t=>t.symbol==="SOL").launchRaw,"15172500000");
+  assert.deepEqual(result.daily.map(r=>r.launchRawByMint[SOL]??"0"),["0","0","3147500000","0","2500000000","9525000000","0"]);
+  assert.deepEqual(result.launches.map(r=>r.signature),INITIAL_PAYMENTS.map(r=>r.signature));
+  assert.ok(Math.abs(result.launchUsd-840.4393987711694)<1e-9);
+  assert.ok(Math.abs(result.ammUsd-164.08232989149163)<1e-9);
+  assert.ok(Math.abs(result.daily.reduce((n,d)=>n+d.totalUsd,0)-result.totalUsd)<1e-9);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),result);
+});
+
+test("complete pagination, routed swap legs, trusted incremental state and half-open windows",async()=>{
+  const rows=Array.from({length:501},(_,i)=>swap(i));
+  rows.push(swap(502,{time:cutoff+2,protocol:"5"}));
+  const f=api({rows,end:cutoff+2});
+  const a=await loadRevenue(f);
+  assert.equal(a.coverage.swaps,5526);
+  assert.equal(a.daily.at(-1).ammRawByMint[SOL],String(18944010n+501n*17n));
+  assert.equal(f.calls.filter(u=>u.pathname==="/v2/metrics").length,3);
+  a.daily.at(-1).ammRawByMint[SOL]="0";
+  const next=api({rows,end:cutoff+3});
+  const b=await loadRevenue({...next,previous:a});
+  assert.equal(b.daily.at(-1).ammRawByMint[SOL],String(18944010n+501n*17n+5n));
+  assert.equal(b.coverage.swaps,5527);
+  assert.ok(next.calls.some(u=>u.searchParams.get("start")===String(cutoff+2)));
+});
+
+test("coverage fails closed on partial pages, bad protocol shares, stale records and missing historical sales",async()=>{
+  for(const mutate of [p=>p.trades.pop(),p=>p.nextOffset=500,p=>p.trades.push(p.trades[0]),
+    p=>p.trades[0].protocol="1000",p=>p.trades[0].feeMint=key(42),p=>p.trades[0].time=p.end,p=>p.program=key(38)])
+    await assert.rejects(loadRevenue(api({rows:[swap()],end:cutoff+2,mutate})));
+  await assert.rejects(loadRevenue(api({rows:[swap(),swap()],end:cutoff+2})),/Invalid AMM trade/);
+  for (const edit of [l=>l.at-=900_000,l=>l.addresses.shift(),l=>l.programs.pop(),l=>l.addresses.push(key(4)),
+    l=>l.preview.accounts[1][1]=key(8),l=>l.preview.accounts[1][3]="invalid"]) {
+    const launches=index();
+    edit(launches);
+    await assert.rejects(loadRevenue(api({launches})));
+  }
+  await assert.rejects(loadRevenue({now,fetchImpl:()=>{throw Error("do not expose transport errors")}}),
+    {message:"Revenue source unavailable"});
+});
+
+test("custom Token-2022 raises use the bound vault mint and preserve raw totals when there is no quote",async()=>{
+  const launches=index(), mint=key(40), sale=key(48);
+  const program=[...releases].find(([,pin])=>pin.extendedQuote)[0];
+  const [auth,bump]=saleAuthority(pk(sale),pk(program)), address=ownToken(auth,pk(mint),extended);
+  const d=saleBytes({...INITIAL_PAYMENTS[0],program,acceptedRaw:"2020"});
+  d[8]=bump; d[9]=1; d[13]=7;
+  d.set(pk(key(12)).toBytes(),16);
+  d.set(address.toBytes(),80);
+  const v=Buffer.alloc(178);
+  v.set(pk(mint).toBytes());v.set(auth.toBytes(),32);v[108]=1;v.set([2,2,0,8,0],165);
+  launches.addresses.push(sale);
+  launches.preview.accounts.push([sale,program,"0",d.toString("base64")],[String(address),String(extended),"0",v.toString("base64")]);
+  const result=await loadRevenue(api({launches}));
+  const record=result.launches.find(r=>r.sale===sale);
+  assert.equal(record.signature,null);
+  assert.equal(record.verified,false);
+  assert.equal(record.treasuryRaw,"50");
+  assert.equal(record.buybackRaw,"51");
+  assert.equal(record.buybackPaidRaw,null);
+  assert.equal(record.mint,mint);
+  assert.deepEqual(result.unpricedMints,[mint]);
+  assert.equal(result.coverage.partialPrices,true);
+  assert.equal(result.tokens.find(t=>t.mint===mint).totalRaw,"101");
+  assert.equal(result.tokens.find(t=>t.mint===mint).usd,null);
+  v.set(USDC.toBytes());
+  launches.preview.accounts.at(-1)[3]=v.toString("base64");
+  await assert.rejects(loadRevenue(api({launches})));
+});
+
+function fakeRpc(edit=()=>{}) {
+  return async (method,args)=>{
+    if(method==="getGenesisHash") return V2_GENESIS;
+    assert.equal(args[1].commitment,"finalized");
+    if(method==="getMultipleAccounts")return {value:args[0].map(sale=>{
+      const r=INITIAL_PAYMENTS.find(z=>z.sale===sale);
+      return {owner:r.program,data:[saleBytes(r).toString("base64"),"base64"],executable:false};
+    })};
+    assert.equal(method,"getTransaction");
+    const row=INITIAL_PAYMENTS.find(r=>r.signature===args[0]);
+    const tx={blockTime:Date.parse(row.settledAt)/1000,
+      transaction:{signatures:[row.signature],message:{accountKeys:[key(33),row.sale,row.program],
+        instructions:[{programIdIndex:2,data:"Jg",accounts:[1,...Array(9).fill(0),3,4]}]}},
+      meta:{err:null,loadedAddresses:{writable:[TREASURY,BUYBACK]},innerInstructions:[],
+        preBalances:[0,Number(row.acceptedRaw),0,25,34],postBalances:[0,0,0,25+Number(row.treasuryRaw),34+Number(row.buybackRaw)]}};
+    edit(tx);
+    return tx;
+  };
+}
+
+test("fresh payment verification requires mainnet, the exact sale, both recipients, and actual balance deltas",async()=>{
+  const check=(rpc,launches=INITIAL_PAYMENTS)=>verifyLaunchPayments({launches,rpc});
+  const rows=await check(fakeRpc());
+  assert.equal(rows.reduce((n,r)=>n+BigInt(r.buybackPaidRaw),0n),7586250000n);
+  assert.equal(rows.reduce((n,r)=>n+BigInt(r.treasuryPaidRaw),0n),7586250000n);
+  for (const change of [t=>t.meta.postBalances[4]--,t=>t.meta.postBalances[3]++,t=>t.meta.preBalances[1]--,
+    t=>t.meta.loadedAddresses.writable.reverse(),t=>t.blockTime++,t=>t.transaction.message.instructions[0].data="1",
+    t=>t.meta.err={},t=>t.transaction.signatures[0]=INITIAL_PAYMENTS.at(-1).signature])
+    await assert.rejects(check(fakeRpc(change)),/verify finalized/);
+  await assert.rejects(check(async()=>"devnet"),/verify finalized/);
+  await assert.rejects(check(fakeRpc(),[INITIAL_PAYMENTS[0],INITIAL_PAYMENTS[0]]),/verify finalized/);
+  await assert.rejects(check(fakeRpc(),[{...INITIAL_PAYMENTS[0],acceptedRaw:"0"}]),/verify finalized/);
+});
+
+test("the public AMM history reproduces the embedded checkpoint", {skip:process.env.TREASURY_LIVE!=="1"},async()=>{
+  const replay=await loadRevenue({...api(),bootstrap:false,fetchImpl:async (url,opts)=>{
+    const u=new URL(url);
+    if(u.pathname!=="/v2/metrics"||u.searchParams.get("start")===String(cutoff-1))
+      return api().fetchImpl(url,opts);
+    return fetch(url,opts);
+  }});
+  const expected=await loadRevenue(api());
+  assert.deepEqual(replay.daily,expected.daily);
+  assert.deepEqual(replay.tokens,expected.tokens);
+  assert.equal(replay.coverage.swaps,expected.coverage.swaps);
+});
