@@ -48,7 +48,7 @@ The rest of this reference covers the original constant-product pools (x · y = 
 - **Pool controls.** Anyone can open a pool for two eligible SPL Token or Token-2022 mints. No admin instruction can change or pause a pool, take a fee or withdraw its funds. The deployer can upgrade the program.
 - **Proof scope.** Lean checks the swap, later deposit and withdrawal calculations. The compiled-program proof compares the v1 reference build with the source for the [inputs and assumptions below](#what-is-proven).
 
-> The v1 program has not had a security audit. The [runtime tests](#tests) check which accounts each instruction accepts and how funds move between them. Those behaviors remain outside the proofs.
+> The v1 program has not had a security audit. The [runtime tests](#tests) exercise account selection and transfers. The [instruction results](AmmProofs/Summary.lean) bind the account walk and state balance consequences under explicit layout, mint and handler assumptions.
 
 ### The program
 
@@ -128,7 +128,13 @@ checks it (about 8 minutes and 14 GB of memory).
 - `AmmIx` excludes some valid inputs, including a duplicate account entry followed by an account holding more than 0.0105 SOL. On mainnet this excludes most curve openings, plus deposits, withdrawals and openings with mint A on SPL Token and mint B on Token-2022. `AmmFinal.lean` explains why. Valid swaps are covered.
 - The semantics has no compute meter or memory faults. The proof does not cover failed runs, compute exhaustion or whether the program succeeds whenever the source would.
 - The proof does not establish how the called System and token programs behave or whether the kit’s sBPF semantics match Agave. Tests check the latter.
-- The whole-instruction statements `EntrypointDone` and `bytecode_ok` in `AmmProofs/` hold for every outcome because the accounts are chosen by `∃`. They do not establish what happens to funds. Tests cover account selection, transfers and attacks, with SPL Token and Token-2022 trusted.
+- The five branches of [`EntrypointDone`](AmmProofs/Summary.lean) now require the account walk for
+  the executed instruction, including duplicate token slots and the creator accounts after pool
+  initialization. The funds conclusions still require the specified layout, mint and handler conditions.
+  Deriving every condition from the loader is open. [Balance checks](AmmProofs/Balances.lean) fix a
+  vault balance for each branch, so changing that word with the same initial state and accounts
+  contradicts its postcondition. These statements concern the v1 reference build only.
+
 
 **Correction (December 2026).** Before Lean Solana Kit v0.2.0, the first assumption was too strong for any
 runtime that hands memory back. Every successful instruction calls the token or System program, so the
@@ -186,7 +192,7 @@ produces a 22,408-byte `build/lean_amm.so` with SHA-256
 `c4f6e7e839035d6678a063f2bd9044472736e1db6e0ce46c183dd3bae0cfb48a`.
 
 - `make onchain PROGRAM=<address>` builds the checkout, checking the formulas and arithmetic in `LeanAmm/`. It dumps the deployed program and compares the bytes, requiring zero padding beyond the executable.
-- `lake build AmmProofs.Deployed` checks the separate bytecode proof.
+- `lake build AmmProofs.Deployed AmmProofs.Balances` checks the separate bytecode proof and the five vault-balance results.
 - `make built-words` uses the kit’s `spec-gen` to decode the build again and compare it with [`AmmSpec/Built/lean_amm.lean`](AmmSpec/Built/lean_amm.lean). A script performs this comparison outside the kernel.
 
 [solana-verify](https://github.com/solana-foundation/solana-verifiable-build) supports the verified build
