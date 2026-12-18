@@ -40,7 +40,7 @@ async function signatures(rpc, from, through) {
   }
 }
 
-export async function advance(rpc, previous, pin, write) {
+export async function advance(rpc, previous, pin, write, stage = () => {}) {
   if (previous) check(previous.deployedSlot === pin.deployedSlot);
   const from = previous?.slot ?? pin.deployedSlot;
   const snapshot = await rpc("getProgramAccounts", [
@@ -73,6 +73,7 @@ export async function advance(rpc, previous, pin, write) {
     states.set(pubkey, createReplay(d, previous?.pools.get(pubkey)));
   }
   for (const pool of previous?.pools.keys() ?? []) check(pools.has(pool));
+  stage("signature coverage");
   const pending = await signatures(rpc, from, bank);
   let slot = from,
     index = -1,
@@ -80,6 +81,7 @@ export async function advance(rpc, previous, pin, write) {
     cursor;
   // Full pages arrive in canonical (slot, transactionIndex) order. Stream
   // the pages so the full transaction history never lives on the JS heap.
+  stage("ordered transactions");
   while (pending.size) {
     const page = await rpc("getTransactionsForAddress", [
       V2_PROGRAM,
@@ -135,6 +137,7 @@ export async function advance(rpc, previous, pin, write) {
       cursor = page.paginationToken;
     }
   }
+  stage("pool reconciliation");
   for (const state of states.values()) state.verify();
   return { pools, slot: bank, time, deployedSlot: pin.deployedSlot };
 }
@@ -142,7 +145,7 @@ export async function advance(rpc, previous, pin, write) {
 // An empty SQLite filename creates a private temporary DB. The process can
 // reconstruct it from chain on any restart. Keep the old published row bound
 // while a refresh is writing rows on the same connection.
-export function createMetrics({ upstream, verifyDeployment = deployment, pause = delay }) {
+export function createMetrics({ upstream, verifyDeployment = deployment, pause = delay, report = () => {} }) {
   let db, insert, low, high, select, published, refreshing;
   async function init() {
     const { DatabaseSync } = await import("node:sqlite");
@@ -156,27 +159,59 @@ export function createMetrics({ upstream, verifyDeployment = deployment, pause =
     select = tmp.prepare("SELECT body FROM leg WHERE seq>=? AND seq<=? ORDER BY seq LIMIT 500");
     db = tmp;
   }
+  // RPC nodes and the history index can trail the finalized pool scan.
+  // Keep the same pinned read parameters on retry. Never skip a page.
   async function rpc(method, args) {
     const full = method === "getTransactionsForAddress";
+    if (method === "getBlockTime") await pause(2500);
     if (full || method === "getSignaturesForAddress") await pause(250);
-    const r = await upstream(method, args, 1, full ? 16 << 20 : 8 << 20);
-    check(r.status === 200);
-    const j = JSON.parse(r.body.toString());
-    check(j?.jsonrpc === "2.0" && j.id === 1 && !j.error && j.result != null);
-    return j.result;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await pause(attempt === 1 ? 1000 : 3500);
+      try {
+        const r = await upstream(method, args, 1, full ? 16 << 20 : 8 << 20);
+        check(r.status === 200);
+        const j = JSON.parse(r.body.toString());
+        check(j?.jsonrpc === "2.0" && j.id === 1 && !j.error && j.result != null);
+        if (full) check(Array.isArray(j.result.data) && j.result.data.length > 0);
+        if (method === "getSignaturesForAddress") check(Array.isArray(j.result) && j.result.length > 0);
+        return j.result;
+      } catch {
+        // Only method constants and counts may cross the diagnostic boundary.
+        report(method, attempt + 1);
+      }
+    }
+    throw Error("Historical read unavailable");
   }
   async function update() {
-    const pin = await verifyDeployment(rpc);
-    if (!db) await init();
-    let seq = published?.seq ?? 0;
-    db.exec("BEGIN");
+    let phase = "deployment";
+    const stage = (name) => {
+      phase = name;
+    };
     try {
-      const next = await advance(rpc, published, pin, (row) => insert.run(++seq, row.time, textAmounts(row)));
-      db.exec("COMMIT");
-      published = { ...next, seq };
-    } catch (e) {
-      db.exec("ROLLBACK");
-      throw e;
+      const pin = await verifyDeployment(rpc);
+      stage("temporary database");
+      if (!db) await init();
+      let seq = published?.seq ?? 0;
+      db.exec("BEGIN");
+      try {
+        stage("pool discovery");
+        const next = await advance(
+          rpc,
+          published,
+          pin,
+          (row) => insert.run(++seq, row.time, textAmounts(row)),
+          stage
+        );
+        stage("atomic publish");
+        db.exec("COMMIT");
+        published = { ...next, seq };
+      } catch (e) {
+        db.exec("ROLLBACK");
+        throw e;
+      }
+    } catch {
+      report(phase, 0);
+      throw Error("Incomplete historical metrics update");
     }
   }
   function refresh() {

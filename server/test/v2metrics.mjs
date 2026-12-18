@@ -87,9 +87,14 @@ function sample() {
       [send(7, 3, 5, 1000n), send(6, 4, 8, gross - fee)]
     );
   }
-  const fixture = { bad: "", calls: 0, more };
+  const fixture = { bad: "", calls: 0, more, diagnostics: [], failures: 0 };
   const upstream = async (method, [_, args], id) => {
     fixture.calls++;
+    if (method === "getTransactionsForAddress" && fixture.failures > 0) {
+      fixture.failures--;
+      if (fixture.failures === 1) throw Error("private transport detail");
+      return { status: 429, body: Buffer.from("private response") };
+    }
     let result;
     if (method === "getProgramAccounts") result = snap();
     else if (method === "getBlockTime") result = 999 + rows.length;
@@ -111,6 +116,7 @@ function sample() {
   };
   fixture.api = createMetrics({
     upstream,
+    report: (...entry) => fixture.diagnostics.push(entry),
     pause: async () => {},
     verifyDeployment: async () => ({ deployedSlot: 98, slot: 99 + rows.length }),
   });
@@ -186,4 +192,31 @@ test("invalid update rolls back inserted swaps and retains the last verified cut
   f.bad = "";
   await f.api.refresh();
   assert.equal(read(f.api, "start=1000&end=1004").total, 3);
+});
+
+test("transient reads retry in place and never report provider details", async () => {
+  const f = sample();
+  f.more();
+  f.failures = 2;
+  await f.api.refresh();
+  assert.deepEqual(f.diagnostics, [
+    ["getTransactionsForAddress", 1],
+    ["getTransactionsForAddress", 2],
+  ]);
+  assert.equal(read(f.api, "start=1000&end=1001").status, 200);
+  f.more();
+  f.failures = 4;
+  f.diagnostics.length = 0;
+  await assert.rejects(f.api.refresh(), /Incomplete historical metrics update/);
+  assert.equal(f.failures, 1);
+  assert.deepEqual(f.diagnostics, [
+    ["getTransactionsForAddress", 1],
+    ["getTransactionsForAddress", 2],
+    ["getTransactionsForAddress", 3],
+    ["ordered transactions", 0],
+  ]);
+  assert.equal(read(f.api, "start=1000&end=1002").status, 503);
+  assert.equal(read(f.api, "start=1000&end=1001").status, 200);
+  await f.api.refresh();
+  assert.equal(read(f.api, "start=1000&end=1002").total, 1);
 });

@@ -586,12 +586,22 @@ function slot(table, ip, res, most, each) {
 // progress for 75 s (an answer nobody reads) is closed
 const v2Index = createV2Index({ upstream, prices:mints => tokenInfo(mints, false),
   enabled:process.env.AMM_HISTORY_DISABLED === "1" ? false : undefined });
-const metrics=v2Index && createMetrics({upstream});
+const metrics = v2Index && createMetrics({
+  upstream,
+  report: (stage, attempt) => console.warn("Historical metrics check failed", stage, attempt),
+});
 if (metrics) {
-  const update=()=>metrics.refresh().catch(()=>console.warn("Historical v2 metrics refresh incomplete"));
-  const timer=setTimeout(update,10000);
-  timer.unref();
-  setInterval(update,180000).unref();
+  // Stay off the one-minute market refresh boundary. A failed reconciliation
+  // can retry once from the last verified bank, never from a partial result.
+  const schedule = (ms, retry) => setTimeout(async () => {
+    try {
+      await metrics.refresh();
+      schedule(180000, true);
+    } catch {
+      schedule(retry ? 15000 : 180000, !retry);
+    }
+  }, ms).unref();
+  schedule(20000, true);
 }
 const streams={all:0,by:new Map()};
 const markets=v2Index && createMarketStream({index:v2Index,upstream,upstreamUrl:UPSTREAM});
