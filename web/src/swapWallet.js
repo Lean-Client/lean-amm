@@ -51,9 +51,19 @@ function describe(m,tables) {
   return {terms:JSON.stringify([signers,roles.sort(),calls]),fee,price,units,assertions};
 }
 
+// Wallets may renumber the slots when recompiling a v0 message. Match
+// each table and access class independently. describe() still checks
+// the resolved account at every instruction position in the original order.
+function lookupSlots(message) {
+  const sorted=indices=>Array.from(indices).sort((a,b)=>a-b);
+  return JSON.stringify(message.addressTableLookups.map(row=>[
+    row.accountKey.toBase58(),sorted(row.writableIndexes),sorted(row.readonlyIndexes)
+  ]));
+}
+
 export function compareSwap(original,returned,tables=[]) {
   check((original.version===returned.version || (original.version==="legacy" && returned.version===0)) &&
-    JSON.stringify(original.addressTableLookups)===JSON.stringify(returned.addressTableLookups),
+    lookupSlots(original)===lookupSlots(returned),
     "The wallet changed the transaction format or lookup tables. Nothing was sent.");
   check(original.recentBlockhash===returned.recentBlockhash,
     "The wallet changed the blockhash. Refresh and review again. Nothing was sent.");

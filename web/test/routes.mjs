@@ -214,6 +214,49 @@ await assert.rejects(verifyJupiter(fresh.tx,signedSwap.serialize()));
 receipt=min;
 await assert.rejects(verifyJupiter(fresh.tx,walletEdit(0).serialize()),/Lighthouse/);
 assert(!await jupiterPacket([bytes(walletEdit(0)),submitOptions],false));
+// The same ALT slots can be ordered differently by the wallet. Re-index
+// the compiled calls to retain their resolved accounts, including guards.
+{
+  tableData.writeBigUInt64LE((1n<<64n)-1n,4);
+  const tables=[key(altId)];
+  const connectionWithAlt={...walletConnection,getMultipleAccountsInfo:async ()=>
+    [...mints,quoteAccount,null,null,{data:tableData,owner:altOwner,executable:false}]};
+  const original=(await buildJupiter(connectionWithAlt,phantom.publicKey,
+    {...q,best:parse({...raw,tables})},20000)).tx;
+  original.message.recentBlockhash=key(address(64));
+  const guard=TransactionMessage.decompile(signedSwap.message).instructions.at(-1);
+  const rebuild=(remap=true)=>{
+    const msg=TransactionMessage.decompile(original.message,{addressLookupTableAccounts:alt});
+    msg.instructions.push(guard);
+    const v0=msg.compileToV0Message(alt);
+    const lookup=v0.addressTableLookups[0];
+    const start=v0.staticAccountKeys.length, end=start+lookup.writableIndexes.length;
+    assert(end-start>=2);
+    lookup.writableIndexes.reverse();
+    if(remap) for(const call of v0.compiledInstructions) {
+      call.accountKeyIndexes=call.accountKeyIndexes.map(i=>i>=start&&i<end?start+end-1-i:i);
+    }
+    const tx=new VersionedTransaction(v0);
+    tx.sign([phantom]);
+    return tx;
+  };
+  const reordered=rebuild();
+  assert.deepEqual(await verifyJupiter(original,reordered.serialize()),reordered.serialize());
+  assert.deepEqual(simulated.message.serialize(),reordered.message.serialize());
+  assert(await jupiterPacket([bytes(simulated),options],true,resolved));
+  assert(await jupiterPacket([bytes(reordered),submitOptions],false,resolved));
+  await assert.rejects(verifyJupiter(original,rebuild(false).serialize()));
+  const changedSlot=rebuild();
+  changedSlot.message.addressTableLookups[0].writableIndexes[0]=240;
+  changedSlot.sign([phantom]);
+  await assert.rejects(verifyJupiter(original,changedSlot.serialize()),/lookup tables/);
+  assert(!await jupiterPacket([bytes(changedSlot),submitOptions],false,resolved));
+  const changedRole=rebuild();
+  const roles=changedRole.message.addressTableLookups[0];
+  roles.readonlyIndexes.push(roles.writableIndexes.pop());
+  changedRole.sign([phantom]);
+  await assert.rejects(verifyJupiter(original,changedRole.serialize()),/lookup tables/);
+}
 for(const index of [0,1,2,4,5,6,7,8,9,10,11,12,13]){
   const bad=structuredClone(cpRaw);
   bad.swapInstruction.accounts[10+index].pubkey=key(address(57));
