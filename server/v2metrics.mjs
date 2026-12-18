@@ -40,6 +40,30 @@ async function signatures(rpc, from, through) {
   }
 }
 
+// During execution the Clock sysvar still holds the parent's timestamp.
+// Block production time is installed in the footer and remains the timestamp
+// for metrics windows. Resolve the parent only for clock-dependent pool math.
+export async function executionClock(rpc, slot, blockTime, priorSlot, priorTime) {
+  check(positive(slot) && positive(blockTime) && priorSlot < slot && priorTime <= blockTime);
+  // The previous observed finalized slot bounds the parent from below.
+  if ((priorSlot + 1 === slot && priorTime > 0) || priorTime === blockTime) return priorTime;
+  let time;
+  try {
+    time = await rpc("getBlockTime", [slot - 1], true);
+  } catch {
+    // A skipped slot has no timestamp. Ask for the actual parent, never
+    // subtract a guessed number of seconds or relax pool reconciliation.
+    const block = await rpc("getBlock", [
+      slot, { commitment, transactionDetails: "none", rewards: false, maxSupportedTransactionVersion: 1 },
+    ]);
+    check(block?.blockTime === blockTime && positive(block.parentSlot) &&
+      block.parentSlot >= priorSlot && block.parentSlot < slot);
+    time = await rpc("getBlockTime", [block.parentSlot], true);
+  }
+  check(positive(time) && time >= priorTime && time <= blockTime);
+  return time;
+}
+
 export async function advance(rpc, previous, pin, write, stage = () => {}) {
   if (previous) check(previous.deployedSlot === pin.deployedSlot);
   const from = previous?.slot ?? pin.deployedSlot;
@@ -78,6 +102,9 @@ export async function advance(rpc, previous, pin, write, stage = () => {}) {
   let slot = from,
     index = -1,
     lastTime = previous?.time ?? 0,
+    priorSlot = from,
+    priorTime = lastTime,
+    clock,
     cursor;
   // Full pages arrive in canonical (slot, transactionIndex) order. Stream
   // the pages so the full transaction history never lives on the JS heap.
@@ -110,6 +137,11 @@ export async function advance(rpc, previous, pin, write, stage = () => {}) {
           tx.blockTime <= time &&
           Array.isArray(tx.meta.innerInstructions)
       );
+      if (tx.slot !== slot) {
+        priorSlot = slot;
+        priorTime = lastTime;
+        clock = undefined;
+      } else check(tx.blockTime === lastTime);
       slot = tx.slot;
       index = tx.transactionIndex;
       lastTime = tx.blockTime;
@@ -124,7 +156,15 @@ export async function advance(rpc, previous, pin, write, stage = () => {}) {
       for (const pool of keys) {
         const state = states.get(pool);
         if (!state) continue;
-        for (const event of eventsOf(tx, pool, pools.get(pool))) {
+        const data = pools.get(pool);
+        for (const event of eventsOf(tx, pool, data)) {
+          const tag = event.d[0];
+          if ((tag === 0 && data[15]) || (tag === 3 && (data[15] || (data[13] && data[14])))) {
+            stage("execution clock");
+            clock ??= await executionClock(rpc, slot, lastTime, priorSlot, priorTime);
+            event.clock = clock;
+            stage("ordered transactions");
+          }
           const trade = state.apply(event);
           if (trade) trades.push({ ...trade, signature, pool });
         }
@@ -161,9 +201,9 @@ export function createMetrics({ upstream, verifyDeployment = deployment, pause =
   }
   // RPC nodes and the history index can trail the finalized pool scan.
   // Keep the same pinned read parameters on retry. Never skip a page.
-  async function rpc(method, args) {
+  async function rpc(method, args, historicalClock = false) {
     const full = method === "getTransactionsForAddress";
-    if (method === "getBlockTime") await pause(2500);
+    if (method === "getBlockTime") await pause(historicalClock ? 100 : 2500);
     if (full || method === "getSignaturesForAddress") await pause(250);
     for (let attempt = 0; attempt < 3; attempt++) {
       if (attempt) await pause(attempt === 1 ? 1000 : 3500);

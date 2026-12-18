@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createMetrics } from "../v2metrics.mjs";
+import { createMetrics, executionClock } from "../v2metrics.mjs";
 import { V2_PROGRAM } from "../v2deployment.mjs";
 import { encode, decode, TOKEN } from "../v2state.mjs";
 
@@ -32,8 +32,9 @@ const send = (a, m, b, n) => ({
   stackHeight: 2,
   data: raw(10, 12, { 1: n }),
 });
-function sample() {
-  let x = 100000000n,
+function sample(dynamic = false) {
+  const starting = dynamic ? 100000n : 100000000n;
+  let x = starting,
     y = x,
     p = 0n;
   const rows = [];
@@ -60,11 +61,20 @@ function sample() {
     for (const [offset, v] of [
       [176, x],
       [184, y],
-      [208, 100000000n],
+      [208, starting],
       [280, p],
       [288, 10000000n],
     ])
       d.writeBigUInt64LE(v, offset);
+    if (dynamic) {
+      d[15] = 1;
+      d.writeUInt16LE(30,330);
+      d.writeUInt16LE(120,332);
+      d.writeUInt32LE(100000,336);
+      d.writeBigUInt64LE(BigInt(998 + rows.length + (fixture.bad === "clock" ? 1 : 0)),344);
+      d.writeBigUInt64LE(rows.length === 1 ? 0n : 100000n,352);
+      d.writeBigUInt64LE(starting,368);
+    }
     return {
       context: { slot: 99 + rows.length },
       value: [
@@ -97,7 +107,7 @@ function sample() {
     }
     let result;
     if (method === "getProgramAccounts") result = snap();
-    else if (method === "getBlockTime") result = 999 + rows.length;
+    else if (method === "getBlockTime") result = 900 + _;
     else if (method === "getSignaturesForAddress") {
       result = rows.map((r) => ({ signature: r.transaction.signatures[0], err: null, slot: r.slot })).reverse();
       result.push({ slot: 98, err: null });
@@ -219,4 +229,58 @@ test("transient reads retry in place and never report provider details", async (
   assert.equal(read(f.api, "start=1000&end=1001").status, 200);
   await f.api.refresh();
   assert.equal(read(f.api, "start=1000&end=1002").total, 1);
+});
+
+test("dynamic pools use the parent clock while history windows retain the transaction time", async () => {
+  const f = sample(true);
+  await f.api.refresh(); // creation at slot 100, execution timestamp 999
+  f.more();
+  await f.api.refresh();
+  assert.equal(read(f.api, "start=1000&end=1001").total, 0);
+  f.more();
+  await f.api.refresh();
+  const q = "start=1001&end=1002";
+  const before = read(f.api, q);
+  assert.equal(before.total, 1);
+  assert.equal(before.trades[0].time, 1001);
+  f.more();
+  f.bad = "clock";
+  await assert.rejects(f.api.refresh());
+  assert.deepEqual(read(f.api, q), before);
+  assert.deepEqual(f.diagnostics.at(-1), ["pool reconciliation", 0]);
+  f.bad = "";
+  await f.api.refresh();
+  const full = sample(true);
+  for (let i = 0; i < 3; i++) full.more();
+  await full.api.refresh();
+  assert.deepEqual(read(full.api, "start=1000&end=1003"), read(f.api, "start=1000&end=1003"));
+});
+
+test("execution time is bounded, uses observed parents and resolves skipped slots", async () => {
+  const unused = () => { throw Error("unexpected lookup"); };
+  assert.equal(await executionClock(unused, 501, 101, 500, 100), 100);
+  assert.equal(await executionClock(unused, 508, 101, 500, 101), 101);
+  assert.equal(await executionClock(async () => 105, 510, 105, 500, 100), 105);
+  for (const time of [0, 99, 106, 100.5]) {
+    await assert.rejects(executionClock(async () => time, 510, 105, 500, 100));
+  }
+  const seen = [];
+  const skip = async (method, [slot, options]) => {
+    seen.push([method, slot]);
+    if (method === "getBlock") {
+      assert.equal(options.transactionDetails, "none");
+      assert.equal(options.commitment, "finalized");
+      return { parentSlot: 507, blockTime: 105 };
+    }
+    if (slot === 509) throw Error("skipped");
+    return 103;
+  };
+  assert.equal(await executionClock(skip, 510, 105, 500, 100), 103);
+  assert.deepEqual(seen, [["getBlockTime",509], ["getBlock",510], ["getBlockTime",507]]);
+  for (const parent of [499, 510, 511]) {
+    await assert.rejects(executionClock(async (method) => {
+      if (method === "getBlockTime") throw Error("skipped");
+      return {parentSlot:parent,blockTime:105};
+    }, 510, 105, 500, 100));
+  }
 });

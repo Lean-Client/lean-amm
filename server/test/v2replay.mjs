@@ -209,3 +209,14 @@ test("virtual-only pools, zero credited input at creation, drainage and later fu
   assert.deepEqual(trades,run(after,[empty,fund,event]));
   assert.equal(trades[0].fee,10n);
 });
+
+test("the fee period changes on the execution clock, independently of the closing timestamp", () => {
+  const s = bank(101000,99010,100000,{ 280:3, 296:2, 304:5, 312:5000, 320:100 });
+  s[13] = 1;
+  s[14] = 2;
+  const [event] = eventsOf(swap(1000,980,false,{ time:105, slot:512 }),pool,s);
+  const [trade] = run(s,[create(100000,100000),{...event,clock:104}]);
+  assert.equal(trade.fee,10n);
+  assert.equal(trade.time,105);
+  assert.throws(() => run(s,[create(100000,100000),event]),invalid);
+});

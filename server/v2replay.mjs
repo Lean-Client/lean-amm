@@ -85,7 +85,7 @@ export function createReplay(d, prior) {
   function apply(e) {
     const b = e.d,
       tag = b[0],
-      time = BigInt(e.time);
+      time = BigInt(e.clock ?? e.time);
     if (tag === 0) {
       requireData(!created && b.length >= 96);
       created = true;
