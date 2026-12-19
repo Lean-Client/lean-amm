@@ -336,3 +336,76 @@ test("slow optional receipts do not block the report or modify a returned snapsh
   assert.equal(result.launches[0].signature,null);
   assert.equal(calls,1);
 });
+
+test("Pump.fun credits only an exact curve purchase and verifies both SOL transfers",async t=>{
+  const {presale,position}=await import("../src/presaleReceipts.js");
+  const {pumpAddresses,pumpQuote}=await import("../src/pump.js");
+  const program=key(144), sale=key(145), owner=key(146);
+  assert.ok(!releases.has(program));
+  releases.set(program,{venue:6,capped:null,pump:true,instant:true,scheduled:true});
+  t.after(()=>releases.delete(program));
+  const a=pumpAddresses(sale,program);
+  const p={virtualTokens:1073000000000000n,virtualSol:30000000000n,realTokens:793100000000000n,
+    supply:1000000000000000n,protocolBps:195n,creatorBps:30n};
+  const end=BigInt(cutoff-300),start=end-86400n;
+  let budget=1000000000n;
+  while(budget<1000001000n && pumpQuote(p,budget).accepted===budget)budget++;
+  const q=pumpQuote(p,budget);
+  assert.ok(q.accepted<budget);
+  const raised=budget+100000000n;
+  const d=Buffer.alloc(744);
+  d.write("LLAUNCH1"); d[8]=a.bump; d[10]=6; d[11]=1; d[12]=6; d[13]=9; d[601]=a.mintBump;
+  for(const [i,k] of [[16,a.mint],[48,a.vault],[80,a.auth],[112,pk(owner)]])d.set(k.toBuffer(),i);
+  for(const [i,n] of [[176,start],[184,start],[192,end],[200,end+172800n],[208,budget],[216,budget],[256,raised]])
+    d.writeBigUInt64LE(n,i);
+  Object.values(p).forEach((n,i)=>d.writeBigUInt64LE(n,608+i*8));
+  const read=when=>presale({owner:pk(program),data:d},pk(program),pk(sale),when);
+  assert.equal(read(start).phase,"open");
+  assert.equal(read(end).phase,"finalize");
+  assert.equal(read(end+172800n).phase,"refund");
+  d[48]^=1;
+  assert.throws(()=>read(start));
+  d[48]^=1;
+  const launches=index();
+  launches.addresses.push(sale);
+  launches.preview.accounts.push([sale,program,"0",d.toString("base64")]);
+  assert.ok(!(await loadRevenue(api({launches}))).launches.some(r=>r.sale===sale));
+  d[11]=2;
+  d.writeBigUInt64LE(q.tokens,224);
+  d.writeBigUInt64LE(q.accepted,272);
+  d.writeBigUInt64LE(end+1n,280);
+  d.set(a.curve.toBuffer(),320);
+  const receipt=Buffer.alloc(80);
+  receipt.writeBigUInt64LE(0x3130545043524c4cn);
+  receipt.set(pk(sale).toBuffer(),8);receipt.set(pk(owner).toBuffer(),40);
+  receipt.writeBigUInt64LE(raised,72);
+  const r=await position({owner:pk(program),data:receipt},pk(key(147)),read(end+2n),pk(owner));
+  assert.equal(r.tokens,q.tokens);
+  assert.equal(r.back,raised-q.accepted);
+  launches.preview.accounts.at(-1)[3]=d.toString("base64");
+  const result=await loadRevenue(api({launches}));
+  const row=result.launches.find(r=>r.sale===sale);
+  assert.equal(row.acceptedRaw,String(q.accepted));
+  assert.equal(row.treasuryRaw,String(q.fee/2n));
+  assert.equal(row.buybackRaw,String(q.fee-q.fee/2n));
+  const signature=INITIAL_PAYMENTS[0].signature;
+  const tx=await fakeRpc()("getTransaction",[signature,{commitment:"finalized"}]);
+  tx.transaction.message.accountKeys=[key(149),sale,program];
+  tx.blockTime=Number(end+1n);
+  tx.meta.preBalances[1]=Number(raised);
+  tx.meta.postBalances[1]=Number(raised-q.accepted);
+  tx.meta.postBalances[3]=25+Number(row.treasuryRaw);
+  tx.meta.postBalances[4]=34+Number(row.buybackRaw);
+  const verify=()=>verifyLaunchPayments({launches:[{...row,signature}],rpc:async method=>
+    method==="getGenesisHash"?V2_GENESIS:method==="getTransaction"?tx:
+    {value:[{owner:program,data:[d.toString("base64"),"base64"],executable:false}]}});
+  assert.equal((await verify())[0].buybackPaidRaw,row.buybackRaw);
+  tx.meta.postBalances[4]++;
+  await assert.rejects(verify());
+  for(const offset of [10,16,48,80,224,272,320,613,640]) {
+    d[offset]^=1;
+    launches.preview.accounts.at(-1)[3]=d.toString("base64");
+    await assert.rejects(loadRevenue(api({launches})),undefined,"tampered field "+offset);
+    d[offset]^=1;
+  }
+});

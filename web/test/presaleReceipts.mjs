@@ -14,7 +14,7 @@ const wallet=Keypair.generate(),owner=wallet.publicKey,sale=key(4),mint=key(5),v
 const blockhash=String(key(15)), genesis="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 const now=BigInt(Math.floor(Date.now()/1000));
 const account=(owner,data,executable=false)=>({owner,data,executable});
-const legacy=[...releases].filter(([,pin])=>!pin.quoteMint);
+const legacy=[...releases].filter(([,pin])=>!pin.quoteMint&&!pin.pump);
 const clock=account(new PublicKey("Sysvar1111111111111111111111111111111111111"),Buffer.alloc(40));
 clock.data.writeBigInt64LE(now,32);
 async function fixture(address,state=2) {
@@ -37,11 +37,19 @@ async function fixture(address,state=2) {
 }
 
 test("only fixed mainnet programs and wallet account filters",()=>{
-  const earlier=[...releases.values()].filter(r=>!r.customSplit);
+  const earlier=[...releases.values()].filter(r=>!r.customSplit&&!r.pump);
   const splits=[...releases.values()].filter(r=>r.customSplit&&!r.instant);
-  const instant=[...releases.values()].filter(r=>r.instant&&!r.quoteMint);
+  const instant=[...releases.values()].filter(r=>r.instant&&!r.quoteMint&&!r.pump);
   const quotes=[...releases.values()].filter(r=>r.quoteMint);
   assert.equal(legacy.length,25);
+  const curves=[...releases.entries()].filter(([,r])=>r.pump);
+  assert.equal(curves.length,1);
+  const [program,pin]=curves[0];
+  assert.equal(program,"5VPphVmfguUSQP5qL3CWnxRZWmZZXxGw8ThZWgComMjX");
+  assert.equal(pin.venue,6);
+  assert.equal(pin.size,43608);
+  assert.equal(pin.hash,"54d841b9823d034ea0e3c888efdb25ead3e09979a41993c17019dd5caf3c6ca6");
+  assert(pin.scheduled&&pin.instant&&!pin.customSplit&&!pin.quoteMint);
   assert.deepEqual(quotes.filter(r=>!r.extendedQuote).map(r=>r.venue).sort(),[2,3,4,5]);
   assert.deepEqual(quotes.filter(r=>r.extendedQuote).map(r=>r.venue),[4]);
   assert(quotes.every(r=>r.instant&&r.customSplit&&r.scheduled&&r.capped===null&&r.creator===(r.venue===4)));

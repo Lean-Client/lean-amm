@@ -2,6 +2,7 @@
 // 3c52029 (wallet limits), 6f8f0a1 (scheduled SOL and USDC), f861cc0 (native v2).
 // Native creator settings have separate program IDs and build hashes.
 // No program, recipient or instruction from a URL.
+import {pumpBuild} from "./pumpBuild.js";
 import {compareSwap,LIGHTHOUSE} from "./swapWallet.js";
 import {Buffer} from "buffer";
 import {PublicKey, SystemProgram, TransactionInstruction, TransactionMessage, VersionedTransaction} from "@solana/web3.js";
@@ -76,6 +77,13 @@ for(const programs of [splitPrograms,instantPrograms,quotePrograms]){
     "d0c0f8e2a937703f5e1c68cf9cdc689ad15446193b297606da568227333aa70f",79960,true,true);
   if(releases.has(address))throw Error("Duplicate Fair Launch extension release.");
   releases.set(address,{...pin,extendedQuote:true});
+}
+if(pumpBuild) {
+  const {program,build:hash,size}=pumpBuild;
+  if(releases.has(program) || new PublicKey(program).toBase58()!==program ||
+     !/^[a-f0-9]{64}$/.test(hash) || !Number.isSafeInteger(size) || size<=0)
+    throw Error("Invalid Pump.fun Fair Launch release.");
+  releases.set(program,{venue:6,capped:null,hash,size,scheduled:true,instant:true,pump:true});
 }
 export const USDC = new PublicKey("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v");
 export const wsol = new PublicKey("So11111111111111111111111111111111111111112");

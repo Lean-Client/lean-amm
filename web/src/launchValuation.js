@@ -137,6 +137,7 @@ export function launchTerms(s) {
   const bps=Number.isInteger(s.wallet_cap_bps)&&s.wallet_cap_bps>0&&s.wallet_cap_bps<=10000?s.wallet_cap_bps:0;
   const rate=Number.isInteger(s.trade_fee_ppb)&&s.trade_fee_ppb>=500000&&s.trade_fee_ppb<=890000000?s.trade_fee_ppb:0;
   const features=[];
+  if(s.venue==="pump_fun")features.push("Pump.fun · mint at settlement");
   if(s.currency==="SPL"&&s.quote_token_program===String(extended)){
     features.push("Token-2022 raise");
     if(s.extended_quote===true){
@@ -192,13 +193,15 @@ export function openingValue(sale,data,now=Date.now()) {
   const source=ref?"Jupiter at "+ref.asOf+" · 1 "+currency+" ≈ $"+quoteAmount(rate)+".":"USD quote unavailable.";
   const supply=quantity(sale.token_supply)?Number(sale.token_supply):null;
   let price;
-  if (supply && sale.opening_pool_fdv) {
+  if (supply && (sale.opening_pool_fdv || sale.venue==="pump_fun")) {
     const quote=n=>Number((n/supply).toPrecision(5)).toString();
     const a=quote(f.current??f.soft), b=quote(f.current??f.hard);
     price=(a===b?a:a+"–"+b)+" "+currency+" per token";
   }
   return {text:"≈ "+range+suffix, price,
-    title:"Opening pool price × full supply (FDV). "+basis+" "+
+    title:sale.venue==="pump_fun"
+      ? "Average contributor cost × full supply. The curve spot price differs. "+basis+" "+source
+      : "Opening pool price × full supply (FDV). "+basis+" "+
       (split?"The creator chose how many tokens go to buyers and the pool. ":"")+
       (separate?"Includes virtual reserves and current transfer taxes where applicable. The sale price can differ. ":"")+source};
 }

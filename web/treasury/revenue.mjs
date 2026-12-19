@@ -2,6 +2,7 @@
 // No wallet, server credentials, external transaction builders or signing.
 import { PublicKey } from "@solana/web3.js";
 import { V2_PROGRAM, V2_GENESIS } from "../src/v2deployment.js";
+import {pumpRecord} from "../src/pump.js";
 import { releases, ownToken, native2022, spl, extended, USDC } from "../src/presaleWire.js";
 import { SOL, LEAN } from "../src/dayPrices.js";
 
@@ -133,7 +134,10 @@ function saleRow(sale, accounts) {
   if (d[11] !== 2) return null;
   const amount = d.readBigUInt64LE(272), raised = d.readBigUInt64LE(256), hard = d.readBigUInt64LE(216);
   const settled = Number(d.readBigUInt64LE(280));
-  check(amount && amount >= d.readBigUInt64LE(208) && amount === (raised < hard ? raised : hard) &&
+  // An exact-out purchase may leave a few lamports at the fee boundary.
+  // Only the exact accepted amount, verified again against the receipt, earns fees.
+  const expected = pin.pump ? pumpRecord(d,sale,program).quote.accepted : (raised < hard ? raised : hard);
+  check(amount && (pin.pump ? raised : amount) >= d.readBigUInt64LE(208) && amount === expected &&
     Number.isSafeInteger(settled) && settled >= START, "Invalid Fair Launch settlement");
   let mint = d[9] ? String(USDC) : SOL, tokenProgram = d[9] ? String(spl) : null;
   if (pin.quoteMint) {

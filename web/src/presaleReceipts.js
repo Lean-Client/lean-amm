@@ -1,6 +1,7 @@
 import {PublicKey, SYSVAR_CLOCK_PUBKEY as clock, VersionedTransaction} from "@solana/web3.js";
 import {ATA} from "./amm.js";
 import {USDC, wsol, native2022, spl, extended, releases, saleAuthority, ownToken, receiptMessage} from "./presaleWire.js";
+import {pumpRecord} from "./pump.js";
 import {signSwap} from "./swapWallet.js";
 
 // Only transactions assembled and simulated from a live receipt may take
@@ -112,7 +113,8 @@ export function presale(account,program,sale,time,assets) {
   const quote=quoteAssets(d,release,authority,assets);
   const start=word(d,184),end=word(d,192),deadline=word(d,200),soft=word(d,208),hard=word(d,216);
   const sold=word(d,224),raised=word(d,256),used=word(d,272);
-  check(end>start&&deadline>=end&&hard>=soft&&soft>0n&&sold>0n);
+  check(end>start&&deadline>=end&&hard>=soft&&soft>0n&&(sold>0n||release.pump));
+  if(release.pump) pumpRecord(d,sale,program);
   const announced=word(d,176);
   if(release.instant){
     // Only the new family measures the window from a potentially immediate
@@ -120,7 +122,7 @@ export function presale(account,program,sale,time,assets) {
     const day=86400n, notice=start-announced, duration=end-start;
     check(notice>=0n&&notice<=30n*day&&duration>=day&&duration<=30n*day);
   }
-  const capBps=release.creator||release.venue===5 ? d.readUInt16LE(14) : 0;
+  const capBps=release.creator||release.venue===5||release.pump ? d.readUInt16LE(14) : 0;
   if(release.customSplit){
     check(capBps===d.readUInt16LE(14));
     const minimum=quote.usdc?1000000n:quote.quoteMint?1n:10000000n;
@@ -130,7 +132,7 @@ export function presale(account,program,sale,time,assets) {
   const limit=capBps ? (raised>soft?raised:soft)*BigInt(capBps)/10000n : stored;
   const customToken=release.creator && d[465]===1;
   if(release.creator) check(d[465]<=1 && d[464]<=2 && (d[464]!==2 || customToken));
-  if(d[11]===2)check(raised>=soft&&used===(raised>hard?hard:raised));
+  if(!release.pump&&d[11]===2)check(raised>=soft&&used===(raised>hard?hard:raised));
   const phase=d[11]===2?"claim":d[11]===3?"cancelled":time<start?"upcoming":
     time<end&&!(d[600]&&raised>=hard)?"open":time<end&&release.scheduled?"filled":(time>=end&&raised<soft)||time>=deadline?"refund":"finalize";
   const customSplit=!!release.customSplit && (!release.instant || word(d,232)!==sold*word(d,448)/10000n);

@@ -27,7 +27,7 @@ function row(sale) {
   const token = element("span"), stage = element("span"), progress = element("span");
   const label = element("b", sale.name || sale.symbol || short(mint));
   label.dir = "auto";
-  label.title = `Mint ${mint}`;
+  label.title = sale.mint_pending ? `Future mint ${mint}` : `Mint ${mint}`;
   const creator = element("small", `Creator ${short(launcher)}`);
   creator.title = launcher;
   token.append(label, creator);
@@ -44,7 +44,7 @@ function row(sale) {
   const valuation = element("span");
   valuation.className = "lc-opening";
   const valueText=element("b"), price=element("small");
-  valuation.append(element("small", sale.custom_split===true||sale.extended_quote===true ? "Est. opening pool FDV" : "Starting cap · full supply"), valueText, price);
+  valuation.append(element("small", sale.venue==="pump_fun" ? "FDV at average cost" : sale.custom_split===true||sale.extended_quote===true ? "Est. opening pool FDV" : "Starting cap · full supply"), valueText, price);
   const arrow = element("span", client ? "→" : "↗");
   arrow.setAttribute("aria-hidden", "true");
   link.append(token, stage, progress, valuation, arrow);
