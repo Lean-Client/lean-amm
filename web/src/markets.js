@@ -474,7 +474,8 @@ export function setupMarkets({api,connection,pools,store,nativeInfo,ready,onMark
   function refresh(mint){
     const id=++generation;
     const selection=current(mint);
-    if(!selection.p)showChecks(mint,null);
+    // Retire the previous market's checks immediately, before discovery awaits.
+    showChecks(mint,selection.p);
     if(!detail || detail.pair.base!==mint || detail.pair.id!==selection.p?.id){
       disconnect();
       onPress("mkTradesFilter","side","");

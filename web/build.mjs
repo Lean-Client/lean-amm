@@ -91,6 +91,11 @@ function clientLinks(html) {
 // Keep the output allowlisted. The Lean Client stake entry serves assets under /s/.
 await rm("dist", { recursive:true, force:true });
 await mkdir("dist/s", { recursive:true });
+// Same-origin modules shared with Fair Launch and the Directory. Keep
+// wallet reads out of the initial bundle and entirely opt-in.
+await bundle("src/updates.js","dist/s/updates.js");
+await bundle("src/updateWallet.js","dist/s/update-wallet.js");
+await copyFile("updates.css","dist/s/updates.css");
 const shared = ["config.js","theme.js","app.js","logo.svg","lsol.png","shore.svg","style.css","markets.css","discover.css","trading.css","navigation.css","verification.css","portfolio.css"];
 if (V2_ENABLED) shared.push("v2.css");
 await writeFile("dist/index.html",index);

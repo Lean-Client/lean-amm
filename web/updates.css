@@ -1,0 +1,57 @@
+/* Shared notifications on Lean Client's trading, Fair Launch and Directory pages. */
+#leanUpdates{display:inline-grid;position:relative;place-items:center;width:35px;height:36px;border:0;background:transparent;padding:0;color:var(--ink-2);border-radius:10px;cursor:pointer;flex:none}
+#leanUpdates:hover,#leanInbox button:hover:not(:disabled){background:var(--paper-2);color:var(--accent)}
+#leanUpdates i:not([hidden]){position:absolute;top:4px;right:4px;width:10px;height:10px;border-radius:50%;background:var(--brand);border:2px solid var(--paper)}
+#leanInbox[open]{width:min(432px,calc(100vw - 24px));max-width:100%;max-height:calc(100dvh - 40px);padding:0;margin:auto;background:var(--paper);color:var(--ink);border:1px solid var(--paper-3);border-radius:22px;box-shadow:0 26px 110px #07133240;display:flex;flex-direction:column;overflow:hidden;font:450 14px/1.45 var(--sans);text-align:left}
+#leanInbox::backdrop{background:#050e244d;backdrop-filter:blur(3px)}
+#leanInbox [hidden],#leanInbox [data-status]:empty,#leanInbox small:empty{display:none!important}
+#leanInbox button,#leanInbox select{font:600 13px/1.4 var(--sans);color:var(--accent);cursor:pointer;padding:8px 10px;border:0;background:none;display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;min-height:36px;white-space:normal}
+#leanInbox button:disabled{cursor:default;opacity:.54;color:var(--ink-3)}
+#leanInbox svg{flex:none;color:currentColor}
+#leanInbox .lu-header,#leanInbox .lu-tools,#leanInbox .lu-links,#leanInbox .lu-filter{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#leanInbox .lu-header{padding:16px 16px 8px 22px}
+#leanInbox h2{font:700 22px/1.25 var(--sans);margin:0;letter-spacing:-.04em;color:var(--ink)}
+#leanInbox .lu-header button{color:var(--ink-3)}
+#leanInbox .lu-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:13px;background:var(--paper-2);margin:0 20px 4px}
+#leanInbox .lu-tabs button{color:var(--ink-3);font-size:14px}
+#leanInbox .lu-tabs [aria-pressed=true]{color:var(--ink);background:var(--paper);box-shadow:0 1px 4px #17285f17}
+#leanInbox .lu-body{padding:0 22px 10px;overflow:auto;overscroll-behavior:contain;min-height:80px}
+#leanInbox .lu-row,#leanInbox .lu-event{display:flex;gap:12px;align-items:center;margin:0;padding:16px 0;border-bottom:1px solid var(--paper-3);cursor:pointer;width:100%;color:var(--ink);text-decoration:none}
+#leanInbox .lu-row>svg,#leanInbox .lu-event>svg:first-child{color:var(--accent);background:var(--paper-2);width:35px;height:35px;padding:8px;border-radius:11px;box-sizing:border-box}
+#leanInbox .lu-row span,#leanInbox .lu-event span{flex:1;min-width:0;overflow-wrap:anywhere}
+#leanInbox b{color:var(--ink);font-size:14px;font-weight:650}
+#leanInbox small{display:block;font-weight:450;font-size:13px;color:var(--ink-3);margin-top:2px;line-height:1.4}
+#leanInbox [data-note]{color:var(--accent);font-size:12px;font-weight:550}
+#leanInbox input[role=switch]{appearance:none;position:relative;display:block;flex:none;width:39px;height:23px;padding:0;margin:0;border:0;border-radius:14px;cursor:pointer;background:#8895b0;box-shadow:none}
+#leanInbox input[role=switch]::after{content:"";position:absolute;left:3px;top:3px;width:17px;height:17px;border-radius:50%;background:white;box-shadow:0 1px 3px #0f21502e}
+#leanInbox input[role=switch]:checked{background:var(--brand)}
+#leanInbox input[role=switch]:checked::after{left:19px}
+#leanInbox input[role=switch]:disabled{cursor:default;opacity:.5}
+#leanInbox input[role=switch]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+#leanInbox .lu-filter{margin:12px 0 6px;font-size:13px;color:var(--ink-2);font-weight:600}
+#leanInbox select{appearance:auto;background:var(--paper-2);color:var(--ink);width:auto;max-width:100%;padding:6px 8px}
+#leanInbox .lu-links{font-size:13px;justify-content:flex-start;gap:8px 16px;padding:6px 0 13px;border-bottom:1px solid var(--paper-3)}
+#leanInbox .lu-links a{color:var(--accent);font-weight:600}
+#leanInbox .lu-tools{margin:4px -8px}
+#leanInbox .lu-tools svg{width:16px;height:16px}
+#leanInbox .lu-empty{display:flex;align-items:center;text-align:center;flex-direction:column;gap:7px;color:var(--ink-3);padding:24px 10px 32px}
+#leanInbox .lu-empty b{font-size:17px}
+#leanInbox .lu-empty>svg{color:var(--accent);width:28px;height:28px;margin:0 0 8px}
+#leanInbox .lu-event:hover b{color:var(--accent)}
+#leanInbox .lu-event>svg:last-child{color:var(--ink-3);width:16px}
+#leanInbox .lu-unread b::before{content:"";display:inline-block;width:7px;height:7px;background:var(--brand);border-radius:50%;margin:0 7px 2px 0}
+#leanInbox [data-reset]{color:var(--ink-3);font-size:12px;margin:8px 0 0 -8px}
+#leanInbox [data-status],#leanInbox .lu-footer{font:450 12px/1.45 var(--sans);margin:0;color:var(--ink-3)}
+#leanInbox [data-status]{padding:4px 22px 10px}
+#leanInbox .lu-footer{background:var(--paper-2);padding:13px 22px;border-top:1px solid var(--paper-3)}
+@media(max-width:495px){
+  #leanInbox[open]{border-radius:18px;max-height:calc(100dvh - 24px)}
+  #leanInbox .lu-body{padding-inline:16px}
+  #leanInbox .lu-row{gap:9px;padding:12px 0}
+  #leanUpdates{width:30px}
+}
+@media(max-width:389px){
+  header.nav:has(#leanUpdates) .brand span{display:none}
+  header.nav:has(#leanUpdates) .brand{gap:0}
+  header.nav:has(#leanUpdates) .utilities{gap:4px}
+}

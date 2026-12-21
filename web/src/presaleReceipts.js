@@ -193,11 +193,12 @@ async function readAssets(c,records,signal) {
 
 // Scan only the two account layouts for this wallet. Each result must match
 // the discriminator, release, authority, exact wallet and funding record.
-export async function readPresales(c,owner,signal) {
+export async function readPresales(c,owner,signal,{receiptsOnly=false}={}) {
   check(await c.getGenesisHash()===mainnet);
   const rows=[],created=[],receipts=[];
   let incomplete=false;
-  const scans=Array.from(releases.keys(),p=>new PublicKey(p)).flatMap(program=>[[80,40],[744,112]].map(([size,offset])=>async()=>{
+  const filters=receiptsOnly?[[80,40]]:[[80,40],[744,112]];
+  const scans=Array.from(releases.keys(),p=>new PublicKey(p)).flatMap(program=>filters.map(([size,offset])=>async()=>{
     signal.throwIfAborted();
     try{
       const items=await c.getProgramAccounts(program,{commitment:"finalized",filters:[{dataSize:size},{memcmp:{offset,bytes:String(owner)}}]});

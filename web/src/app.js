@@ -123,7 +123,16 @@ function showWallets() {
 wallets.on("register", showWallets);
 const askWallet = () => { showWallets(); $("walletDialog").showModal(); };
 
+// Same-origin, read-only alerts. Never delay the wallet or signing flow.
+let updateAlertAccount;
+if (document.documentElement.hasAttribute("data-client")) {
+  const center = "/s/updates.js";
+  import(center).then(({startAlerts}) => {
+    updateAlertAccount = startAlerts(() => user?.toBase58() || null);
+  }).catch(() => {});
+}
 function onWallet() {
+  updateAlertAccount?.();
   detachWallet?.();
   next.forgetWallet();
   detachWallet = wallet?.features["standard:events"]?.on("change", (event) => {

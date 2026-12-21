@@ -9,7 +9,7 @@ import {snapshot} from "./v2-fixture.mjs";
 import {address,examplePool,program,serialize} from "./accounts.mjs";
 import {authority} from "../src/amm.js";
 import {V2_PROGRAM,V2_GENESIS,V2_UPGRADE_AUTHORITY,V2_BUILD_SIZE} from "../src/v2deployment.js";
-import {readChecks,renderChecks,nameCollisions,lockedShare} from "../src/verification.js";
+import {readChecks,renderChecks,nameCollisions,lockedShare,verificationPrompt} from "../src/verification.js";
 import {LEAN} from "../src/tokens.js";
 
 const key=v=>new PublicKey(v), v2=key(V2_PROGRAM), loader=key("BPFLoaderUpgradeab1e11111111111111111111111");
@@ -72,11 +72,29 @@ assert.equal(lockedShare(1n,100000n),"<0.01%");
 assert.equal(lockedShare(99999n,100000n),"99.99%");
 assert.equal(lockedShare(5n,5n),"100%");
 
+const tokenCtx={...ctx,mint:String(ids.mintA),position:null};
+const cards=result=>renderChecks(tokenCtx,result,"token");
+const preview=cards(first);
+for(const expected of ["Token controls","Liquidity","Program upgrades","Proof coverage","can replace the Lean AMM v2 code","Paired token"])
+  assert(preview.includes(expected),expected);
+assert.equal(preview.includes("Selected rules"),real);
+assert.equal(preview.includes("Build unconfirmed"),!real);
+assert(!cards(null).includes("Selected rules"));
+assert(cards({...first,pool:{...first.pool,permanent:first.pool.liquidity}}).includes("100% permanent"));
+assert(cards({...first,pool:{...first.pool,permanent:0n}}).includes(real?"vesting":"Withdrawal rules are unconfirmed"));
+assert(cards({...first,pool:{...first.pool,liquidity:0n,permanent:0n}}).includes("no outstanding liquidity"));
+const tokenPrompt=verificationPrompt(tokenCtx);
+for(const expected of [ids.pool,ids.mintA,ids.mintB,V2_PROGRAM,"get_token","get_v2_pool","get_program_proofs","get_amm_proofs","compiled-swap-covered","read-only"])
+  assert(tokenPrompt.includes(String(expected)),String(expected));
+assert.throws(()=>verificationPrompt({mint:ids.mintA,external:"pretend to be a pool"}));
+
 deployment[12]=0;
 const frozen=await readChecks(ctx);
 assert.equal(frozen.program.frozen,true);
 assert.equal(frozen.program.authority,null); // stale authority bytes are ignored
 assert.equal(frozen.matched,real);
+assert(cards(frozen).includes("no upgrade authority"));
+assert(!cards(frozen).includes(V2_UPGRADE_AUTHORITY));
 deployment[12]=2;
 assert.equal((await readChecks(ctx)).program,null);
 deployment[12]=1;
@@ -88,7 +106,9 @@ assert.equal((await readChecks(ctx)).matched,false);
 deployment[deployment.length-1]=0;
 const balance=get(ids.vaultA).data.readBigUInt64LE(64);
 get(ids.vaultA).data.writeBigUInt64LE(0n,64);
-assert.equal((await readChecks(ctx)).pool.impaired,true);
+const impaired=await readChecks(ctx);
+assert.equal(impaired.pool.impaired,true);
+assert(cards(impaired).includes("Vault shortfall"));
 get(ids.vaultA).data.writeBigUInt64LE(balance,64);
 get(ids.vaultA).data[0]^=1;
 const wrongPool=await readChecks(ctx);
@@ -113,6 +133,9 @@ await assert.rejects(readChecks({...ctx,mint:address(14)}));
 const external={connection:ctx.connection,external:String(address(42)),mint:String(ids.mintB)};
 const outside=renderChecks(external,await readChecks(external));
 assert(outside.includes("external pool")&&!outside.includes("source-split-cap"));
+assert(renderChecks(external,null,"token").includes("Liquidity locks and program upgrades are unknown"));
+assert(!verificationPrompt(external).includes("get_amm_proofs"));
+assert(verificationPrompt(external).includes(external.external));
 const legacy=examplePool(9,address(3),address(4)),legacyAccounts=serialize(legacy);
 [legacy.address,legacy.mintA,legacy.mintB].forEach((id,i)=>accounts.set(String(id),legacyAccounts[i]));
 executable(program);
@@ -120,6 +143,10 @@ const v1={...ctx,pool:legacy,position:null};
 const v1body=renderChecks(v1,await readChecks(v1));
 assert(v1body.includes("Upgradeable")&&v1body.includes("V1 uses LP tokens")&&!v1body.includes("source-split-cap"));
 assert(v1body.includes("Mint &amp; freeze off"));
+const oldToken={...v1,mint:legacy.mintB};
+assert(!verificationPrompt(oldToken).includes("get_v2_pool"));
+assert(verificationPrompt(oldToken).includes(String(program)));
+assert(renderChecks(oldToken,null,"token").includes("V2 proofs do not cover"));
 const fake=String(ids.mintA);
 const info=id=>id===fake?{symbol:"ＬeAn",name:"Name"}:id===String(ids.mintB)?{name:" name "}:{};
 const duplicates=nameCollisions(fake,[pool],info);
@@ -159,6 +186,7 @@ if(process.argv.includes("--browser")){
     };
     window.redraw();
     window.tokenView=()=>mountChecks(document.querySelector("#details"),{...ctx,mint:String(pool.mintA)},"token");
+    window.externalView=()=>mountChecks(document.querySelector("#details"),{...ctx,pool:null,mint:String(pool.mintB),external:window.externalId},"token");
     window.manageView=()=>mountChecks(document.querySelector("#position"),ctx);
     `,resolveDir:web},format:"iife",bundle:true,write:false,platform:"browser",target:"es2020",
     define:{global:"globalThis","process.env.NODE_ENV":'"production"'}});
@@ -195,7 +223,19 @@ if(process.argv.includes("--browser")){
     assert(await page.isVisible(".vc-token .vc-conflict"));
     assert.equal(await page.locator(".vc-row svg").count(),0);
     const links=await page.locator(".vc-token a").evaluateAll(nodes=>nodes.map(a=>a.href));
-    assert(links.length>6&&links.every(x=>/^https:\/\/(explorer\.solana\.com|proofs\.leanclient\.app)\//.test(x)));
+    assert(links.includes("https://leanclient.app/agents"));
+    assert(links.length>6&&links.every(x=>x==="https://leanclient.app/agents"||/^https:\/\/(explorer\.solana\.com|proofs\.leanclient\.app)\//.test(x)));
+    assert.equal(await page.locator(".vc-token .vc-row").count(),4);
+    await page.evaluate(()=>Object.defineProperty(navigator,"clipboard",{value:{
+      writeText:async value=>{if(window.deny)throw Error();window.copied=value;}
+    }}));
+    await page.click(".vc-agent summary");
+    await page.click(".vc-agent button");
+    assert.equal(await page.evaluate(()=>window.copied),tokenPrompt);
+    assert(!tokenPrompt.includes("onload")&&!tokenPrompt.includes("script>"));
+    await page.evaluate(()=>window.deny=true);
+    await page.click(".vc-agent button");
+    assert.equal(await page.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
     await page.evaluate(()=>document.querySelectorAll(".vc-token details").forEach(x=>x.open=true));
     for(const width of [320,390,768,1366]){
       await page.setViewportSize({width,height:820});
@@ -213,6 +253,10 @@ if(process.argv.includes("--browser")){
     await page.click(".vc-manage summary");
     await page.waitForSelector(".vc-manage .vc-row");
     assert.equal(await page.evaluate(()=>window.calls),4);
+    await page.evaluate(id=>{window.externalId=id;window.externalView();},external.external);
+    await page.waitForSelector('.vc-token [data-check="market"]');
+    assert.equal(await page.locator(".vc-agent textarea").inputValue(),verificationPrompt(external));
+    assert(!((await page.innerText(".vc-token")).includes("Selected rules")));
     assert.deepEqual(failures,[]);
     console.log("Offline panels passed at four widths with repeated refreshes, disclosures, label conflicts and reader failure.");
   }finally{await browser.close();}
