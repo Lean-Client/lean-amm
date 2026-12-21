@@ -206,6 +206,12 @@ const walletEdit=(tag,level=4)=>{
 const signedSwap=walletEdit(6,5), submitOptions={encoding:"base64",skipPreflight:false};
 const approved=await verifyJupiter(fresh.tx,signedSwap.serialize());
 assert.deepEqual(approved,signedSwap.serialize());
+const clock=Date.now;
+try {
+  Date.now=()=>clock()+31000;
+  assert.throws(fresh.ensureCurrent,/fresh Jupiter/);
+  await assert.rejects(verifyJupiter(fresh.tx,signedSwap.serialize()),/fresh Jupiter/);
+} finally { Date.now=clock; }
 assert.deepEqual(simulated.message.serialize(),signedSwap.message.serialize());
 assert(await jupiterPacket([bytes(simulated),options],true));
 assert(await jupiterPacket([bytes(signedSwap),submitOptions],false));

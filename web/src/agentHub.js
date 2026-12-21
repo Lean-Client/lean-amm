@@ -26,7 +26,7 @@ const servers = [
     description: "Inspect tokens and pools, compare swap quotes and preview liquidity changes. Builders return unsigned instructions for review.",
     link: "#reference", label: "AMM tool reference",
     notes: `<li>Start with <code>about</code> for program addresses, units and links to the other servers. Use <code>get_token</code> to check a mint by address.</li>
-      <li>Use <code>quote_route</code> to compare Lean v2 routes and available Jupiter quotes. <code>build_route</code> only builds eligible Lean v2 routes using classic SPL tokens.</li>
+      <li>Use <code>quote_route</code> to compare Lean v2 with available Jupiter and Titan Exchange quotes. The result ranks output before network fees and reports each provider’s status. <code>build_route</code> only builds eligible Lean v2 routes using classic SPL tokens.</li>
       <li>Use <code>preview_v2_launch</code> to model a curve or <code>preview_v2_pool</code> to preview a pool. Check an existing position with <code>get_v2_position</code> before quoting changes.</li>`,
   },
   {

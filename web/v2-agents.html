@@ -12,7 +12,7 @@
   <p><code>list_new_pairs</code> returns recent finalized v2 pool openings, newest first. Set <code>limit</code> from 1 to 19. Check the history window and gaps. Pools without a known opening time are omitted. If history is unavailable, use <code>list_v2_pools</code>.</p>
   <p>Use <code>get_token</code> with a <code>mint</code> address to inspect supply, decimals, controls and transfer fees. Compare the mint with the one you intended to trade.</p>
   <h3 id="routes">Compare routes</h3>
-  <p>Call <code>quote_route</code> with <code>input_mint</code>, <code>output_mint</code>, <code>amount_in</code> in base units and <code>slippage_bps</code> from 1 to 5,000. To narrow the search, set <code>venue</code> to <code>lean</code> or <code>jupiter</code>. For example, ask your agent to compare quotes for 0.01 wrapped SOL.</p>
+  <p>Call <code>quote_route</code> with <code>input_mint</code>, <code>output_mint</code>, <code>amount_in</code> in base units and <code>slippage_bps</code> from 1 to 5,000. To narrow the search, set <code>venue</code> to <code>lean</code>, <code>jupiter</code> or <code>titan</code>. For example, ask your agent to compare quotes for 0.01 wrapped SOL.</p>
   <pre><code>Use lean-amm to call quote_route with the following arguments.
 {
   "input_mint": "So11111111111111111111111111111111111111112",
@@ -22,7 +22,7 @@
 }
 Show net output and minimum received for each route in USDC.
 Report missing sources and skipped pools. Do not build or sign.</code></pre>
-  <p>Compare each route’s <code>amount_out</code> and <code>minimum_out</code>. Ranking excludes network fees. Check <code>omitted_pools</code>, <code>skipped</code> and <code>jupiter</code> for coverage. Jupiter quotes are indicative. They never include build instructions.</p>
+  <p>Compare each route’s <code>amount_out</code> and <code>minimum_out</code>. Ranking excludes network fees. Check <code>omitted_pools</code>, <code>skipped</code> and the <code>jupiter</code> and <code>titan</code> provider statuses for coverage. A <code>not_configured</code> status means the provider is disabled. Jupiter and Titan Exchange quotes are indicative. Review and simulate these routes on the swap page before signing.</p>
   <p>To build a reviewed direct or two-pool Lean v2 route, copy the selected route’s non-null <code>build_args</code> unchanged and add <code>wallet</code> for <code>build_route</code>. Use existing classic SPL token accounts, including wrapped SOL where needed. Check any intermediate balance left over. Keep the returned instructions in order in one transaction.</p>
   <h3>Preview a pool or manage a position</h3>
   <p>Use <code>preview_v2_pool</code> for a flat fee preview. Send the base mint as <code>mint_a</code>, the quote mint as <code>mint_b</code>, both deposits as <code>send_a</code> and <code>send_b</code>, and <code>opening_fee_ppb</code>. Check that <code>fee_mint</code> equals the intended quote mint. Use <code>fee_mode</code> 1 (default) for claimable fees or 2 with <code>compound_bps</code> to reinvest part of the LP share. Both collect LP and protocol fees in the quote token. Review any virtual reserves, activation time and fee settings. To open the pool, use the <a href="/#create">pool page</a> with your wallet.</p>

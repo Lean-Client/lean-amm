@@ -4,6 +4,8 @@ import { PROGRAM, ammTools, handleMcp, protocols } from "../src/mcp.js";
 import { readV2ForTools } from "./rpc.js";
 import marketFeed from "./market.js";
 import jupiter from "./jupiter.js";
+import titan from "./titan.js";
+import { isTitanConfigured } from "../src/titanServer.js";
 
 // Reuse the site's fixed, rate-limited market readers. No request URL,
 // wallet, arbitrary provider argument or header is passed upstream.
@@ -23,6 +25,7 @@ function sources(req) {
   }
   return {
     history: () => invoke(marketFeed, "GET", {feed:"v2"}),
+    titan: isTitanConfigured() ? body => invoke(titan,"POST",{},body) : null,
     jupiter: (body, direct) => invoke(jupiter,"POST",direct ? {venue:"damm"} : {},body),
   };
 }

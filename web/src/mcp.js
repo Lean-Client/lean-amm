@@ -246,7 +246,7 @@ export function ammTools(rpc, v2Rpc = rpc, sources = {}) {
         { name:"lean-launch", url:"https://launch.leanclient.app/mcp", scope:"Fair presale discovery, planning and participation." },
         { name:"lean-proofs", url:"https://proofs.leanclient.app/mcp", scope:"Proof statements, bounties and verification." },
       ],
-      scope: V2_ENABLED ? "list_pools, get_pool, quote_swap and build_swap are v1 only. Use quote_route for v2 paths and Jupiter price comparison. All AMM instruction builders require funded token accounts, including WSOL."
+      scope: V2_ENABLED ? "list_pools, get_pool, quote_swap and build_swap are v1 only. Use quote_route to compare v2 paths with available Jupiter and Titan Exchange quotes. All AMM instruction builders require funded token accounts, including WSOL."
         : "One v1 pool per swap, including launch curves. No v2, multihop routing, staking or native SOL wrapping. The builder excludes token accounts with required memos or CPI guards.",
       ...(V2_ENABLED ? { v2: v2About } : {}),
       fair_launch: "Use lean-launch for Fair Launch reviews. When extended_quote is true, inspect quote_controls for current and scheduled transfer_fee rates and caps, transfer_hook, and mint, freeze, fee and hook authorities. Deposits count after transfer fees. Claims and refunds can be reduced by fees or blocked by a hook or freeze. Review current terms and wallet credit before signing.",

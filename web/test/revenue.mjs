@@ -33,7 +33,7 @@ try {
   for (const entry of ["src","build.mjs","build-v2.mjs","package.json","index.html","guide-body.html",
     "agents-body.html","v2-agents.html","v2-body.html","v2-create.html","v2-dialogs.html","v2-launch.html",
     "guide.css","agents.css","v2.css","style.css","markets.css","discover.css","trading.css","navigation.css",
-    "portfolio.css","verification.css","theme.js","logo.svg","lsol.json","lsol.png","shore.svg","revenue.html","revenue.css"])
+    "portfolio.css","verification.css","updates.css","theme.js","logo.svg","lsol.json","lsol.png","shore.svg","revenue.html","revenue.css"])
     cpSync(join(web, entry), join(tmp, entry), {recursive:true});
   writeFileSync(join(tmp, "config.js"), "");
   symlinkSync(join(web, "node_modules"), join(tmp, "node_modules"), "dir");

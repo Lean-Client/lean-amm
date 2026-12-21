@@ -49,7 +49,7 @@ export async function guidePage(page,body) {
       .replace("<h2>Verify a quote</h2>", "<h2>Verify a v1 quote</h2>")
       .replace("<h2>Run a read-only example</h2>", "<h2>Try a v1 read</h2>")
       .replace("<h2>Review an unsigned swap</h2>", "<h2>Review a v1 swap</h2>")
-      .replace("The MCP server quotes one v1 pool at a time.", "Direct swap quotes use one pool. The <a href=\"#routes\">route tool</a> compares v2 paths and available Jupiter quotes.")
+      .replace("The MCP server quotes one v1 pool at a time.", "Direct swap quotes use one pool. The <a href=\"#routes\">route tool</a> compares v2 paths with available Jupiter and Titan Exchange quotes.")
       .replace('The <a href="/docs#v2">v2 preview</a> is outside these tools.','See <a href="#v2-compare">how to verify a v2 read</a>.');
   }
   const v2=await read("v2-body.html");

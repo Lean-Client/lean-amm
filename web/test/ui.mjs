@@ -90,7 +90,7 @@ try {
      const {id,method,params}=req.postDataJSON();
      try { return json({jsonrpc:"2.0",id,result:rpc(method,params)}); } catch {return json({},400);}
    }
-   if(path==="/api/jupiter" && req.method()==="POST" && Object.keys(req.postDataJSON()).sort().join() === "amount,inputMint,outputMint,slippageBps") return route.fulfill({status:404,json:{}});
+   if(["/api/jupiter","/api/titan"].includes(path) && req.method()==="POST" && Object.keys(req.postDataJSON()).sort().join() === "amount,inputMint,outputMint,slippageBps") return route.fulfill({status:404,json:{}});
    if(req.method()!=="GET"){writes++;return route.abort()}
    if(path==="/api/validator")return json({delinquent:true});
    if(path==="/backend/pools"){requests++;return outage?json({},503):json(payload);}

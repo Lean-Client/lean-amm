@@ -47,7 +47,7 @@ function build(tmp) {
   symlinkSync(modules,join(tmp,"node_modules"),"dir");
   for (const file of ["src","build.mjs","build-v2.mjs","package.json","index.html","guide-body.html",
     "revenue.html","revenue.css","agents-body.html","v2-agents.html","v2-body.html","v2-create.html","v2-dialogs.html","v2-launch.html",
-    "guide.css","agents.css","v2.css","style.css","markets.css","discover.css","trading.css","navigation.css","portfolio.css","verification.css","theme.js","logo.svg","lsol.json","lsol.png","shore.svg"])
+    "guide.css","agents.css","v2.css","style.css","markets.css","discover.css","trading.css","navigation.css","portfolio.css","verification.css","updates.css","theme.js","logo.svg","lsol.json","lsol.png","shore.svg"])
     cpSync(join(web,file),join(tmp,file),{recursive:true});
   writeFileSync(join(tmp,"config.js"),"window.LEAN_AMM="+JSON.stringify(config));
   assert.match(before,/export const V2_ENABLED = (true|false);/);
@@ -283,7 +283,7 @@ async function open(browser,url,versions) {
       if (input==="/api/market?feed=prices" && init.credentials==="omit")
         return Response.json(await window.readFixture(url.pathname,"GET"));
       if (url.origin!==base) return new Response("{}",{status:403});
-      if(url.pathname==="/api/jupiter" && init.method==="POST" && Object.keys(JSON.parse(init.body)).sort().join() === "amount,inputMint,outputMint,slippageBps") return Response.json({}, {status:404});
+      if(["/api/jupiter","/api/titan"].includes(url.pathname) && init.method==="POST" && Object.keys(JSON.parse(init.body)).sort().join() === "amount,inputMint,outputMint,slippageBps") return Response.json({}, {status:404});
       const result=await window.readFixture(url.pathname,init.method||"GET",init.body);
       return Response.json(result);
     };

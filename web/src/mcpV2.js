@@ -25,7 +25,7 @@ export const v2About = {
   ...version, expected_sha256: V2_BUILD_SHA256,
   tools: ["list_v2_pools", "get_v2_pool", "quote_v2_swap", "build_v2_swap", "preview_v2_launch", ...actionNames, "get_wallet_portfolio"],
   units: "Token amounts are decimal base-unit strings. Pool rates are parts per billion. Transfer fees and slippage use basis points.",
-  scope: "Every v2 operation checks mainnet genesis and finalized program bytes. Hooks are inspection-only. Builders require existing classic SPL accounts. Jupiter prices are indicative and external routes require fresh wallet review on the site. Launch and pool creation are previews.",
+  scope: "Every v2 operation checks mainnet genesis and finalized program bytes. Hooks are inspection-only. Builders require existing classic SPL accounts. Jupiter and Titan Exchange quotes are indicative and require fresh wallet review on the site. Launch and pool creation are previews.",
   review: "Compare program_sha256, pool, mints and review_sha256. Preserve minimum_out and pass the quote slot as quote_slot. Recheck after any change.",
 };
 

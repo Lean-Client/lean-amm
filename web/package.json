@@ -4,8 +4,9 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test/mcp.mjs && node test/trade.mjs && node test/routes.mjs && node test/routePools.mjs && node test/marketData.mjs && node test/marketFeed.mjs && node test/marketStream.mjs && node test/liveTrades.mjs && node test/v2launchArt.mjs",
-    "test:ui": "node test/ui.mjs && node test/v2ui.mjs && node test/liveTrading.mjs",
+    "test": "node test/mcp.mjs && node test/trade.mjs && node test/routes.mjs && node test/titan.mjs && node test/titanPacket.mjs && node test/titanWallet.mjs && node test/routePools.mjs && node test/marketData.mjs && node test/marketFeed.mjs && node test/marketStream.mjs && node test/liveTrades.mjs && node test/v2launchArt.mjs",
+    "test:titan-portal": "node test/titanPortal.mjs",
+    "test:ui": "node test/ui.mjs && node test/v2ui.mjs && node test/liveTrading.mjs && node test/titanUI.mjs",
     "test:v2": "node test/router-v2.mjs && node test/v2.mjs && node test/v2client.mjs && node test/v2hooks.mjs && node test/v2curve.mjs && node test/v2launch.mjs && node test/v2wire.mjs && node test/v2relay.mjs",
     "test:v2-build": "node test/v2deployment.mjs && node test/mcpV2.mjs"
   },

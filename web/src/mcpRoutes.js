@@ -3,7 +3,8 @@
 import { TOKEN, WSOL, atLeast } from "./amm.js";
 import { quoteSwap, U64 } from "./v2.js";
 import { viaPoolsV2 } from "./routePools.js";
-import { jupiterRoute } from "./routes.js";
+import { jupiterRoute, titanRoute } from "./routes.js";
+import { rankRoute } from "./routeRank.js";
 
 const other = (row,mint) => row.mintA === mint ? row.mintB : row.mintB === mint ? row.mintA : null;
 function candidates(rows,from,to) {
@@ -66,36 +67,53 @@ export function routeTools(ctx) {
       build_args:eligible ? {...params,review_sha256:bound(params,legs)} : null};
   }
 
-  async function external(a,pin,floor) {
+  async function externalPair(a,pin,floor) {
     const {input_mint:from,output_mint:to,amount_in,slippage_bps:slip}=a;
     const {slot,infos:[x,y]} = await mints({...pin,verified_slot:Math.max(pin.verified_slot,floor)},[from,to]);
     need([x,y].every(m=>!m.blocked && !m.authorities.permanentDelegate && !m.fee?.bps && !m.upcomingFee?.bps),
       "External quotes do not support these token controls.");
-    const pair = {decIn:x.decimals,decOut:y.decimals,progIn:x.program,progOut:y.program};
-    const started = Date.now();
-    const request = {inputMint:from,outputMint:to,amount:amount_in,slippageBps:slip};
-    for (const direct of [false,true]) {
-      const raw = await sources.jupiter(request,direct);
-      if (!raw) return null;
-      let r;
-      try { r = jupiterRoute(raw,{from,to,amount:BigInt(amount_in),slip},pair,started); }
-      catch (err) { if (!direct && raw.routePlan?.some(s=>s?.swapInfo?.label !== "Meteora DAMM v2")) continue; throw err; }
-      need(!direct || r.label==="Meteora DAMM v2","Unsupported alternate route.");
-      need(r.expires>Date.now(),"Jupiter quote expired.");
-      return {venue:"jupiter",markets:r.label,amount_out:String(r.out),minimum_out:String(r.min),
-        via_mint:r.via,impact_bps:Math.ceil(r.impact*10000),mint_slot:slot,
-        input_token:token(x),output_token:token(y),expires_at_unix:Math.floor(r.expires/1000),
-        build_args:null,review_url:site+"?t="+(to===key(WSOL)?from:to)+"#token",
-        scope:"External indication only. Select the same mints and amount, refresh and simulate on the site."};
+    return {slot,x,y,request:{inputMint:from,outputMint:to,amount:amount_in,slippageBps:slip},
+      pair:{decIn:x.decimals,decOut:y.decimals,progIn:x.program,progOut:y.program},
+      terms:{from,to,amount:BigInt(amount_in),slip}};
+  }
+
+  // One mint read, then independent quote checks. No upstream response text or
+  // executable instruction belongs in the MCP answer, including on failure.
+  async function external(venue,context) {
+    const {slot,x,y,request,pair,terms}=await context;
+    const started=Date.now();
+    let r;
+    if(venue==="titan"){
+      const raw=await sources.titan({...request});
+      if(!raw)return null;
+      r=titanRoute(raw,terms,pair,started);
+    }else{
+      for(const direct of [false,true]){
+        const raw=await sources.jupiter({...request},direct);
+        if(!raw)return null;
+        try{r=jupiterRoute(raw,terms,pair,started);}
+        catch(err){
+          if(!direct && Array.isArray(raw.routePlan) && raw.routePlan.some(s=>s?.swapInfo?.label!=="Meteora DAMM v2"))continue;
+          throw err;
+        }
+        need(!direct || r.label==="Meteora DAMM v2","Unsupported alternate route.");
+        break;
+      }
     }
+    return {venue,provider:venue==="titan"?"Titan Exchange":"Jupiter",markets:r.label,
+      amount_out:String(r.out),minimum_out:String(r.min),
+      via_mint:r.via??null,impact_bps:r.impact==null?null:Math.ceil(r.impact*10000),mint_slot:slot,
+      input_token:token(x),output_token:token(y),expires_at_unix:Math.floor(r.expires/1000),
+      build_args:null,review_url:site+"?t="+(terms.to===key(WSOL)?terms.from:terms.to)+"#token",
+      scope:"External indication only. Select the same mints and amount, refresh and simulate on the site."};
   }
 
   async function quote(a) {
     const {input_mint:from,output_mint:to,venue="all"}=a;
     need(from!==to,"Choose two different mints.");
     const pin=await verified(), routes=[];
-    let omitted=0,slot=null,skipped=0,market="not_requested";
-    if (venue!=="jupiter") {
+    let omitted=0,slot=null,skipped=0;
+    if (venue==="all" || venue==="lean") {
       const result=await snapshot({}, {pin,listing:true,select:matches=>{
         const all=candidates(matches,from,to);
         omitted=Math.max(0,all.length-19);
@@ -106,21 +124,32 @@ export function routeTools(ctx) {
       for (const route of localRoutes(result.pools,from,to,BigInt(a.amount_in),a.slippage_bps))
         routes.push(lean(route,a,slot));
     }
-    if (venue!=="lean") {
-      try {
-        const indication=await external(a,pin,slot ?? 0);
-        if (indication) routes.push(indication);
-        market=indication ? "quoted" : "no_route";
-      } catch { market="unavailable"; }
+    const status={jupiter:"not_requested",titan:"not_requested"};
+    const providers=Object.keys(status).filter(v=>{
+      if(venue!=="all" && venue!==v)return false;
+      if(v==="titan" && !sources.titan){status.titan="not_configured";return false;}
+      return true;
+    });
+    if(providers.length){
+      const context=externalPair(a,pin,slot??0);
+      const results=await Promise.allSettled(providers.map(v=>external(v,context)));
+      // Recheck every quote at comparison time. A delayed provider must not
+      // make an earlier, now expired indication eligible for first place.
+      const now=Date.now();
+      results.forEach((result,i)=>{
+        const v=providers[i], route=result.value;
+        if(result.status==="rejected")status[v]="unavailable";
+        else if(!route)status[v]="no_route";
+        else if(!(route.expires_at_unix*1000>now))status[v]="unavailable";
+        else {status[v]="quoted";routes.push(route);}
+      });
     }
-    routes.sort((x,y)=>BigInt(x.amount_out)===BigInt(y.amount_out) ? 0 : BigInt(x.amount_out)>BigInt(y.amount_out) ? -1 : 1);
-    const shown=routes.slice(0,8);
-    // Keep the external comparison accessible even in a dense local graph.
-    const jup=routes.find(r=>r.venue==="jupiter");
-    if (jup && !shown.includes(jup)) shown.push(jup);
+    routes.sort(rankRoute);
+    // Retain each available external result even in a dense local graph.
+    const shown=routes.filter((r,i)=>i<8||r.venue!=="lean");
     return {...pin,slot,input_mint:from,output_mint:to,amount_in:a.amount_in,slippage_bps:a.slippage_bps,
-      routes:shown,compared:routes.length,omitted_pools:omitted,skipped,jupiter:market,
-      scope:"Ranked by net output, before network fees. Up to 19 eligible Lean v2 candidates in one read. Use build_args only after review. External pricing and Token-2022 paths require site review."};
+      routes:shown,compared:routes.length,omitted_pools:omitted,skipped,...status,
+      scope:"Ranked by net output before network fees. Ties favor the higher minimum, then Lean. Up to 19 eligible Lean v2 candidates in one read. Use build_args only after review. External pricing and Token-2022 paths require site review."};
   }
 
   async function build(a) {
@@ -160,8 +189,8 @@ export function routeTools(ctx) {
       atomic:true,review:"Keep the instructions in order in one transaction. "+review};
   }
   return [
-    tool("quote_route","Compare exact-input Lean v2 direct and two-pool swaps with supported Jupiter quotes. Only supported Lean paths include build_args.",
-      {...quoteFields,venue:{type:"string",enum:["all","lean","jupiter"],default:"all"}},quote,Object.keys(quoteFields)),
+    tool("quote_route","Compare exact-input Lean v2 direct and two-pool swaps with available Jupiter and Titan Exchange quotes. Check each provider status. Only supported Lean paths include build_args.",
+      {...quoteFields,venue:{type:"string",enum:["all","lean","jupiter","titan"],default:"all"}},quote,Object.keys(quoteFields)),
     tool("build_route","Recheck a reviewed classic SPL Lean route. Pass the returned build_args and wallet. Keep the unsigned instructions in one transaction.",
       {...quoteFields,pool:keyArg("First reviewed pool."),second_pool:keyArg("Second reviewed pool, if present."),
         via_mint:keyArg("Intermediate mint for two swaps."),amount_mid:unitsArg("Minimum first output and exact second input."),

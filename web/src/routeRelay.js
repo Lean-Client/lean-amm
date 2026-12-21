@@ -1,5 +1,5 @@
 // Server-only. Resolve lookup tables through our own confirmed reader and
-// accept only a complete, canonical page-built v0 Jupiter transaction.
+// accept only a complete, canonical page-built routed v0 transaction.
 import { verify } from "node:crypto";
 import { compareSwap } from "./swapWallet.js";
 import { PublicKey, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
@@ -9,6 +9,11 @@ const exact = (obj,fields) => obj && Object.keys(obj).length === fields.length &
   fields.every(k => Object.hasOwn(obj,k));
 
 export async function jupiterPacket(params, simulation, read) {
+  return checkedRoutePacket(params,simulation,read,JUPITER,decodeRoute,swapInstructions);
+}
+
+// Program and decoder are paired by the server, never chosen by HTTP.
+export async function checkedRoutePacket(params, simulation, read, router, decode, build) {
   try {
     check(Array.isArray(params) && params.length === 2);
     const [encoded,options] = params;
@@ -19,7 +24,7 @@ export async function jupiterPacket(params, simulation, read) {
     const payer = m.staticAccountKeys[0];
     check(m.header.numRequiredSignatures === 1 && m.header.numReadonlySignedAccounts === 0 &&
       m.addressTableLookups.length <= 4 && m.compiledInstructions.length <= 18 &&
-      m.compiledInstructions.filter(i=>m.staticAccountKeys[i.programIdIndex]?.equals(JUPITER)).length === 1);
+      m.compiledInstructions.filter(i=>m.staticAccountKeys[i.programIdIndex]?.equals(router)).length === 1);
     if (simulation) {
       check(exact(options,["encoding","commitment","replaceRecentBlockhash","sigVerify","accounts"]) &&
         options.commitment === "confirmed" && options.replaceRecentBlockhash === true && options.sigVerify === false &&
@@ -38,10 +43,10 @@ export async function jupiterPacket(params, simulation, read) {
       return {owner:new PublicKey(row.owner),executable:row.executable,data:Buffer.from(row.data[0],"base64")};
     }));
     const {instructions} = TransactionMessage.decompile(m,{addressLookupTableAccounts:tables});
-    const swap = instructions.find(i=>i.programId.equals(JUPITER));
-    const {input,output,bridge,slip} = decodeRoute(swap,payer);
+    const swap = instructions.find(i=>i.programId.equals(router));
+    const {input,output,bridge,slip} = decode(swap,payer);
     check(slip === 0);
-    const built = packet(payer,swapInstructions(payer,swap,0),tables,m.recentBlockhash);
+    const built = packet(payer,build(payer,swap,0),tables,m.recentBlockhash);
     const edit=compareSwap(built.message,m,tables);
     check(edit.units===UNITS && edit.price<=1000000n &&
       bytes.subarray(65).equals(Buffer.from(m.serialize())));

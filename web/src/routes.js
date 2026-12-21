@@ -1,3 +1,5 @@
+import { pub, amountOf, readQuote } from "./quotePacket.js";
+import { bindTitan, decodeTitan, titanInstructions } from "./titanPacket.js";
 import { signSwap } from "./swapWallet.js";
 import { Buffer } from "buffer";
 import { PublicKey, TransactionInstruction } from "@solana/web3.js";
@@ -12,16 +14,6 @@ const TTL = 30000;
 const details = new WeakMap();
 const reviews = new WeakMap();
 const key = x => x.toBase58();
-const pub = s => {
-  check(typeof s === "string" && s.length <= 44);
-  const k = new PublicKey(s);
-  check(key(k) === s);
-  return k;
-};
-function amountOf(s) {
-  check(typeof s === "string" && /^[1-9]\d{0,19}$/.test(s) && BigInt(s) < 2n**64n);
-  return BigInt(s);
-}
 
 function readPair(mints, rows) {
   const [a,b] = mints.map((mint,i) => {
@@ -35,26 +27,10 @@ function readPair(mints, rows) {
 }
 
 export function jupiterRoute(raw, request, pair, started) {
-  const {from,to,amount,slip} = request;
-  check(raw.inputMint === from && raw.outputMint === to && raw.inAmount === String(amount) &&
-    Number.isInteger(slip) && slip >= 1 && slip <= 5000 && raw.slippageBps === slip &&
-    Array.isArray(raw.tables) && raw.tables.length <= 4);
-  const out = amountOf(raw.outAmount), min = amountOf(raw.otherAmountThreshold);
-  check(min === out - out * BigInt(slip) / 10000n);
-  const {programId,accounts,data} = raw.swapInstruction;
-  check(Array.isArray(accounts) && accounts.length <= 100 && typeof data === "string" && data.length <= 256);
-  const ix = new TransactionInstruction({
-    programId:pub(programId), data:Buffer.from(data,"base64"),
-    keys:accounts.map(({pubkey,isWritable,isSigner}) => {
-      check(typeof isWritable === "boolean" && typeof isSigner === "boolean");
-      return { pubkey:pub(pubkey),isWritable,isSigner };
-    }),
-  });
-  check(ix.data.toString("base64") === data);
-  const info = decodeRoute(ix, PLACEHOLDER);
-  const {input,output,via,steps} = info;
-  check(info.amount === amount && info.out === out && info.slip === slip && key(input.mint) === from &&
-    key(output.mint) === to && input.program.equals(pair.progIn) && output.program.equals(pair.progOut));
+  const {from,to,amount,slip}=request;
+  const plan = readQuote(raw,request,decodeRoute);
+  const {info:{input,output,via,steps},out,min}=plan;
+  check(input.program.equals(pair.progIn) && output.program.equals(pair.progOut));
   check(Array.isArray(raw.routePlan) && steps.length === raw.routePlan.length);
   const flow = new Map([[from,amount],[to,-out]]);
   steps.forEach((step,i) => {
@@ -70,7 +46,23 @@ export function jupiterRoute(raw, request, pair, started) {
   const label = [...new Set(steps.map(s => s.label))].join(" + ");
   const route = Object.freeze({kind:"jupiter", from,to,amount,out,min,slip,impact,label,via,
     ...pair, expires:started+TTL});
-  details.set(route,{ix,info,tables:raw.tables.map(pub)});
+  details.set(route,plan);
+  return route;
+}
+
+export function titanRoute(raw,request,pair,started) {
+  const plan=readQuote(raw,request,decodeTitan);
+  const {info:{input,output,via,steps},out,min}=plan;
+  check(input.program.equals(pair.progIn) && output.program.equals(pair.progOut));
+  check(Number.isSafeInteger(raw.expiresAtMs));
+  const expires=Math.min(raw.expiresAtMs,started+TTL);
+  check(expires>Date.now());
+  // Only display venues inferred from the checked instruction. No impact
+  // estimate is provided for this route, so never present one as zero.
+  const label=[...new Set(steps.map(s=>s.label))].join(" + ");
+  const {from,to,amount,slip}=request;
+  const route=Object.freeze({kind:"titan",from,to,amount,out,min,slip,impact:null,label,via,...pair,expires});
+  details.set(route,plan);
   return route;
 }
 
@@ -78,7 +70,7 @@ export function jupiterRoute(raw, request, pair, started) {
 // No extra slippage is applied after the floor is bound into the instruction.
 export function tightenJupiterMinimum(quote, min) {
   const plan=details.get(quote);
-  check(plan && typeof min==="bigint" && min>=quote.min && min<=quote.out);
+  check(quote.kind==="jupiter" && plan && typeof min==="bigint" && min>=quote.min && min<=quote.out);
   const constrained=Object.freeze({...quote,min});
   details.set(constrained,plan);
   return constrained;
@@ -86,7 +78,9 @@ export function tightenJupiterMinimum(quote, min) {
 
 // Only one active request. A response to an earlier amount, slippage,
 // network or pair can never replace the route on the current card.
-export function createJupiter(render) {
+export const createJupiter=render=>createRouter(render,{withTitan:false});
+export function createRouter(render,{withTitan=true}={}) {
+  let disabledUntil=0;
   let pair, active, timer, refresh;
   function clear() {
     clearTimeout(timer); clearTimeout(refresh);
@@ -94,43 +88,60 @@ export function createJupiter(render) {
     active = null;
   }
   async function request(state) {
-    const {from,to,amount,slip,controller} = state;
-    const started = Date.now();
-    const timeout = setTimeout(() => controller.abort(),6500);
-    try {
-      const get = suffix => fetch("/api/jupiter"+suffix, {
+    const {from,to,amount,slip,controller}=state, started=Date.now();
+    const meta=pair.meta;
+    function get(path) {
+      return fetch(path,{
         method:"POST", signal:controller.signal, redirect:"error", cache:"no-store",
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({inputMint:from,outputMint:to,amount:String(amount),slippageBps:slip}),
       });
-      const reply = await get("");
-      if (reply.status === 404) state.status = "none";
-      else {
-        check(reply.ok);
-        const raw = await reply.json();
-        if (state !== active) return;
-        try {
-          state.route = jupiterRoute(raw,state,pair.meta,started);
-        } catch (error) {
-          // Some multi-hop quotes include a legacy venue layout. Never
-          // execute one we cannot verify. Request one constrained alternate.
-          if(!Array.isArray(raw.routePlan) || !raw.routePlan.some(s=>s?.swapInfo?.label!=="Meteora DAMM v2"))throw error;
-          const onlyDamm=raw.routePlan.every(s=>["Whirlpool","Meteora DAMM v2"].includes(s?.swapInfo?.label));
-          const fallback=await get(onlyDamm?"?venue=damm":"?venue=direct");
-          check(fallback.ok);
-          const direct=await fallback.json();
-          if(state!==active)return;
-          check(direct.routePlan?.every(s=>onlyDamm ? s.swapInfo.label==="Meteora DAMM v2" :
-            s.swapInfo.inputMint===from && s.swapInfo.outputMint===to));
-          state.route=jupiterRoute(direct,state,pair.meta,started);
-        }
-        state.status = "ready";
+    }
+    async function jupiter() {
+      const reply=await get("/api/jupiter");
+      if (reply.status===404) return null;
+      check(reply.ok);
+      const raw=await reply.json();
+      try { return jupiterRoute(raw,state,meta,started); }
+      catch (error) {
+        // One constrained retry for unsupported Jupiter venue layouts.
+        if (state!==active || !Array.isArray(raw.routePlan) ||
+            !raw.routePlan.some(s=>s?.swapInfo?.label!=="Meteora DAMM v2")) throw error;
+        const onlyDamm=raw.routePlan.every(s=>["Whirlpool","Meteora DAMM v2"].includes(s?.swapInfo?.label));
+        const fallback=await get(onlyDamm?"/api/jupiter?venue=damm":"/api/jupiter?venue=direct");
+        check(fallback.ok);
+        const direct=await fallback.json();
+        check(direct.routePlan?.every(s=>onlyDamm ? s.swapInfo.label==="Meteora DAMM v2" :
+          s.swapInfo.inputMint===from && s.swapInfo.outputMint===to));
+        return jupiterRoute(direct,state,meta,started);
       }
-    } catch { state.status = "unavailable"; }
-    finally { clearTimeout(timeout); }
-    if (state !== active) return;
-    state.until = state.route?.expires || Date.now() + 15000;
-    if (state.route) refresh = setTimeout(render, Math.max(1,state.until-Date.now()+1));
+    }
+    async function titan() {
+      if (!withTitan || disabledUntil>started) return null;
+      const reply=await get("/api/titan");
+      if (reply.status===404) return null;
+      check(reply.ok);
+      const raw=await reply.json();
+      if (raw.enabled===false) {
+        if (state===active) disabledUntil=Date.now()+300000;
+        return null;
+      }
+      return titanRoute(raw,state,meta,started);
+    }
+    // Each source can fail independently. A partial comparison is never
+    // exposed as final, and no response from a superseded request is used.
+    const timeout=setTimeout(()=>controller.abort(),6500);
+    const results=await Promise.allSettled([jupiter(),titan()]);
+    clearTimeout(timeout);
+    if (state!==active) return;
+    const now=Date.now();
+    const [j,t]=results.map(r=>r.value?.expires>now?r.value:undefined);
+    state.route=j;
+    state.titan=t;
+    state.status=j||t?"ready":results.some(r=>r.status==="rejected")?"unavailable":"none";
+    state.until=Math.min(j?.expires??Infinity,t?.expires??Infinity);
+    if (j||t) refresh=setTimeout(render,Math.max(1,state.until-now+1));
+    else state.until=now+15000;
     render();
   }
   function read({connection,from,to,amount,slip,enabled}) {
@@ -141,8 +152,16 @@ export function createJupiter(render) {
       const here = pair = {from,to,connection,status:"loading"};
       Promise.resolve().then(async () => {
         const mints = [pub(from),pub(to)];
-        const rows = await connection.getMultipleAccountsInfo(mints,"confirmed");
-        here.meta = readPair(mints,rows);
+        // An unresponsive mint reader must not lock the local swap card.
+        let deadline;
+        try {
+          const rows=await Promise.race([
+            connection.getMultipleAccountsInfo(mints,"confirmed"),
+            new Promise((_,reject)=>{deadline=setTimeout(()=>reject(Error("Mint read timed out")),3500);}),
+          ]);
+          if (pair!==here) return;
+          here.meta=readPair(mints,rows);
+        } finally { clearTimeout(deadline); }
         here.status = "idle";
         here.until = Date.now() + 120000;
       }).catch(() => {
@@ -159,7 +178,7 @@ export function createJupiter(render) {
       const state = active = {from,to,amount,slip,status:"loading",controller:new AbortController()};
       timer = setTimeout(() => request(state), 380);
     }
-    return {...pair.meta, status:active.status, route:active.route};
+    return {...pair.meta, status:active.status, route:active.route, titan:active.titan};
   }
   function peek(connection,from,to) {
     return pair?.connection === connection && pair?.from === from && pair?.to === to
@@ -201,15 +220,16 @@ function balance(row, side, payer) {
   return data.readBigUInt64LE(64);
 }
 
-export async function buildJupiter(connection,payer,q,priority) {
+export async function buildExternal(connection,payer,q,priority) {
   const b = q.best, plan = details.get(b);
+  const titan=b.kind==="titan", provider=titan?"Titan Exchange":"Jupiter";
   const valid = () => {
     if (!plan || Date.now() >= b.expires || b.amount !== q.amount || b.out !== q.out || b.min !== q.min ||
-        b.decIn !== q.decIn || b.decOut !== q.decOut) throw Error("Review a fresh Jupiter quote before signing.");
+        b.decIn !== q.decIn || b.decOut !== q.decOut) throw Error("Review a fresh "+provider+" quote before signing.");
   };
   valid();
-  const swap = bindPayer(payer,plan,b.min);
-  const {input,output,bridge} = decodeRoute(swap,payer);
+  const swap = titan?bindTitan(plan.ix,payer,b.min):bindPayer(payer,plan,b.min);
+  const {input,output,bridge} = titan?decodeTitan(swap,payer):decodeRoute(swap,payer);
   const mints = [input.mint, output.mint];
   const accounts = [payer,input.account,output.account];
   if (bridge) accounts.push(bridge.account);
@@ -222,7 +242,7 @@ export async function buildJupiter(connection,payer,q,priority) {
   check(pair.decIn === b.decIn && pair.decOut === b.decOut &&
     pair.progIn.equals(b.progIn) && pair.progOut.equals(b.progOut));
   const tables = readTables(plan.tables,rows.slice(2+accounts.length));
-  const instructions = swapInstructions(payer,swap,priority);
+  const instructions = (titan?titanInstructions:swapInstructions)(payer,swap,priority);
   const tx = packet(payer,instructions,tables,PublicKey.default.toBase58());
   const beforeIn = balance(rows[3],input,payer), beforeOut = balance(rows[4],output,payer);
   async function simulate(packet,{price,units}){
@@ -232,7 +252,7 @@ export async function buildJupiter(connection,payer,q,priority) {
       commitment:"confirmed", replaceRecentBlockhash:true, sigVerify:false,
       accounts:{encoding:"base64",addresses:accounts.map(key)}
     });
-    if (value.err || value.accounts?.length !== accounts.length) throw Error("Jupiter simulation failed. Review a fresh quote.");
+    if (value.err || value.accounts?.length !== accounts.length) throw Error(provider+" simulation failed. Review a fresh quote.");
     const [wallet,paid,received,middle] = value.accounts;
     const nativeIn = input.mint.equals(WSOL), nativeOut = output.mint.equals(WSOL);
     check(Number.isSafeInteger(rows[2]?.lamports) && Number.isSafeInteger(wallet?.lamports));
@@ -252,14 +272,24 @@ export async function buildJupiter(connection,payer,q,priority) {
     if (!nativeIn && !nativeOut) check(native === 0n);
   }
   await simulate(tx,{price:BigInt(priority),units:UNITS});
-  reviews.set(tx,{tables,simulate});
+  reviews.set(tx,{tables,simulate,valid});
   valid();
-  return { tx, signers:[], beforeSign:valid };
+  return { tx, signers:[], beforeSign:valid, ensureCurrent:valid };
 }
 
 // Only a locally simulated route can accept an asserted wallet message.
-export async function verifyJupiter(tx,signed,{current,reviewFee}={}) {
+export async function verifyExternal(tx,signed,{current,reviewFee}={}) {
   const context=reviews.get(tx);
-  if(tx.version!==0 || !context)throw Error("The wallet changed the reviewed Jupiter transaction.");
-  return signSwap(tx.message,signed,[],{...context,current,reviewFee});
+  if(tx.version!==0 || !context)throw Error("The wallet changed the reviewed swap transaction.");
+  context.valid();
+  return signSwap(tx.message,signed,[],{tables:context.tables,simulate:context.simulate,reviewFee,
+    current() { current?.(); context.valid(); }});
 }
+
+
+// Existing callers (including the buyback worker) are Jupiter-only.
+export async function buildJupiter(connection,payer,q,priority) {
+  check(q.best.kind==="jupiter");
+  return buildExternal(connection,payer,q,priority);
+}
+export { verifyExternal as verifyJupiter };

@@ -9,6 +9,8 @@ import { createHash, verify as verifySignature } from "node:crypto";
 import {PublicKey} from "@solana/web3.js";
 import {receiptPacket,receiptScan,receiptSimulation} from "../src/presaleWire.js";
 import { jupiterPacket } from "../src/routeRelay.js";
+import { titanPacket } from "../src/titanRelay.js";
+import { isTitanConfigured } from "../src/titanServer.js";
 import { V2_ENABLED, V2_PROGRAM, v2AccountScan, v2PageCall, v2Frame, v2LaunchPacket, v2AtomicLaunch, v2LaunchV1, v2HookPacket, v2Simulation } from "../src/v2deployment.js";
 export { readV2ForTools };
 // The v1 index and launch curves must never interpret a v2 account as v1.
@@ -197,14 +199,17 @@ async function readV2ForTools(req, method, params) {
   throw Error("Read unavailable");
 }
 
-// This branch is separate from PAGE_PROGRAMS. A Jupiter instruction
+// This branch is separate from PAGE_PROGRAMS. A Jupiter or Titan instruction
 // cannot be mixed into an otherwise allowed AMM or staking transaction.
 async function routedSwap(params, simulation) {
   if (!V2_ENABLED || typeof params?.[0] !== "string" || params[0].length > 1644) return false;
   const bytes = Buffer.from(params[0],"base64");
-  if (bytes[0] !== 1 || bytes[65] !== 128 ||
-      !bytes.includes(key58("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"))) return false;
-  return jupiterPacket(params, simulation, async keys => {
+  if (bytes[0] !== 1 || bytes[65] !== 128) return false;
+  const jupiter = bytes.includes(key58("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"));
+  const titan = bytes.includes(key58("T1TANpTeScyeqVzzgNViGDNrkQ6qHz9KrSBS4aNXvGT"));
+  if (jupiter === titan || (titan && !isTitanConfigured())) return false;
+  const validate = jupiter ? jupiterPacket : titanPacket;
+  return validate(params, simulation, async keys => {
     const result = await readUpstream(1, "getMultipleAccounts", [keys,{encoding:"base64",commitment:"confirmed"}]);
     return result.envelope.result.value;
   });

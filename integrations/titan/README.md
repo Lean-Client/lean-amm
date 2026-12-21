@@ -2,6 +2,8 @@
 
 This is a venue adapter for [Titan's DEX integration process](https://titan-exchange.gitbook.io/titan/getting-started/titan-dex-integrations). It lets Argos discover Lean pools, price exact-input swaps and build route legs. Titan controls production registration and rollout. This package is ready for engineering review.
 
+For the other direction, see [Titan Exchange routes on Lean](./routing.md). That integration has a separate activation switch.
+
 **Mainnet program** [`E7t84KhzNoYonT5UmzYKPVvW3WJKazj2Q34A1fhiCDJs`](https://explorer.solana.com/address/E7t84KhzNoYonT5UmzYKPVvW3WJKazj2Q34A1fhiCDJs) · [AMM integration guide](https://leanclient.app/docs#amm-routing) · [Titan template at d37f568](https://github.com/Titan-Pathfinder/integration-template/tree/d37f568067ffc983c8bf7106ffc0054db0ca978d)
 
 ## Review the implementation

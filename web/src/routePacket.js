@@ -23,7 +23,7 @@ const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const EVENT = "D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf";
 const MIDS = new Set([WSOL.toBase58(), "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
   "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"]);
-export const check = ok => { if (!ok) throw Error("Unsupported or changed Jupiter route. Review a new quote."); };
+export const check = ok => { if (!ok) throw Error("Unsupported or changed swap route. Review a new quote."); };
 const token = p => p.equals(TOKEN) || p.equals(TOKEN_2022);
 const key = k => k.toBase58();
 export const UNITS = 650000;
@@ -186,7 +186,12 @@ export function decodeRoute(ix, payer) {
 // The only non-Jupiter instructions allowed are locally constructed. Never
 // execute setup, cleanup, tips, budget or ancillary instructions from HTTP.
 export function swapInstructions(payer, ix, priority) {
-  const {input,output,amount,bridge} = decodeRoute(ix,payer);
+  return checkedSwapInstructions(payer,ix,priority,decodeRoute(ix,payer));
+}
+
+// Only use the locally decoded inputs here. Both routers bind payer ATAs,
+// budget, WSOL funding and WSOL cleanup to the same transaction policy.
+export function checkedSwapInstructions(payer, ix, priority, {input,output,amount,bridge}) {
   check(Number.isSafeInteger(priority) && priority >= 0 && priority <= MAX_PRIORITY);
   const list = [ComputeBudgetProgram.setComputeUnitLimit({units:UNITS})];
   if (priority) list.push(ComputeBudgetProgram.setComputeUnitPrice({microLamports:priority}));

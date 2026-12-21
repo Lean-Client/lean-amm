@@ -10,6 +10,7 @@ import { TOKEN, TOKEN_2022, WSOL, ataOf, authority } from "../src/amm.js";
 import { USDC, LSOL } from "../src/v2accounts.js";
 import { ammTools, handleMcp, PROGRAM } from "../src/mcp.js";
 import { JUPITER, PLACEHOLDER } from "../src/routePacket.js";
+import { titanFixture } from "./titanFixture.mjs";
 // A test-only endpoint distinguishes the website's restricted v2 reader from the v1 relay.
 // The HTTP tests intercept fetch before any read.
 const stub = "https://reader.invalid/amm";
@@ -318,6 +319,7 @@ test("direct and two-pool quotes produce one ordered, bounded instruction sequen
   const args={input_mint:name(f.a),output_mint:name(g.b),amount_in:"10000",slippage_bps:50};
   const report=await result(r,"quote_route",args);
   assert.equal(report.jupiter,"unavailable");
+  assert.equal(report.titan,"not_configured");
   assert(!JSON.stringify(report).includes("do-not-echo"));
   assert.equal(report.compared,1);
   const [hop]=report.routes;
@@ -336,6 +338,8 @@ test("direct and two-pool quotes produce one ordered, bounded instruction sequen
   await fails(r,"build_route",{...build,quote_slot:1},/expired/);
   await fails(r,"build_route",{...build,amount_mid:"1"});
   const direct=await result(r,"quote_route",{...args,output_mint:name(f.b),venue:"lean"});
+  assert.equal(direct.jupiter,"not_requested");
+  assert.equal(direct.titan,"not_requested");
   const single=await result(r,"build_route",{...direct.routes[0].build_args,wallet:name(wallet)});
   const q=await result(r,"quote_v2_swap",f.quote);
   const one=await result(r,"build_v2_swap",buildArgs(q));
@@ -350,8 +354,7 @@ test("direct and two-pool quotes produce one ordered, bounded instruction sequen
   assert.equal(tax.routes[0].legs[0].input_transfer_fee,"100");
 });
 
-test("external quotes use the checked Jupiter instruction and never supply build arguments", async () => {
-  const f=fixture({native:true}), r=relay(f);
+function jupiterFixture(f) {
   const damm="cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
   const src=ataOf(PLACEHOLDER,f.a,TOKEN),dst=ataOf(PLACEHOLDER,f.b,TOKEN);
   const keys=[PLACEHOLDER,src,dst,f.a,f.b,TOKEN,TOKEN,JUPITER,
@@ -365,6 +368,12 @@ test("external quotes use the checked Jupiter instruction and never supply build
     swapInstruction:{programId:name(JUPITER),
       data:Buffer.from("bb64facc31c4af1400e1f50500000000d4c98aba01000000320000000000010000006c10270001","hex").toString("base64"),
       accounts:keys.map((k,i)=>({pubkey:String(k),isSigner:i===0,isWritable:[1,2,12,13,14,15,16].includes(i)}))}};
+  return raw;
+}
+
+test("external quotes use the checked Jupiter instruction and never supply build arguments", async () => {
+  const f=fixture({native:true}), r=relay(f), raw=jupiterFixture(f);
+  const {inputMint,outputMint,inAmount,outAmount}=raw;
   r.tools=ammTools(r.rpc,r.rpc,{jupiter:async body=>{
     assert.deepEqual(body,{inputMint,outputMint,amount:inAmount,slippageBps:50});
     return raw;
@@ -372,6 +381,7 @@ test("external quotes use the checked Jupiter instruction and never supply build
   const args={input_mint:inputMint,output_mint:outputMint,amount_in:inAmount,slippage_bps:50,venue:"jupiter"};
   const q=await result(r,"quote_route",args);
   assert.equal(q.jupiter,"quoted");
+  assert.equal(q.titan,"not_requested");
   assert.equal(q.routes[0].amount_out,outAmount);
   assert.equal(q.routes[0].build_args,null);
   assert(!JSON.stringify(q).includes("swapInstruction"));
@@ -379,6 +389,93 @@ test("external quotes use the checked Jupiter instruction and never supply build
   const changed=await result(r,"quote_route",args);
   assert.equal(changed.jupiter,"unavailable");
   assert.equal(changed.routes.length,0);
+});
+
+test("quote_route compares both checked external quotes in parallel and exposes no packets", async () => {
+  const f=fixture({native:true}), r=relay(f), raw=jupiterFixture(f);
+  const {inputMint:from,outputMint:to,inAmount,outAmount}=raw;
+  const args={input_mint:from,output_mint:to,amount_in:inAmount,slippage_bps:50};
+  const packet=out=>titanFixture({from,to,amount:BigInt(inAmount),out,slip:50});
+  let titan=packet(BigInt(outAmount)+1n);
+  const calls=[];
+  r.tools=ammTools(r.rpc,r.rpc,{
+    jupiter:async()=>{calls.push("jupiter");await Promise.resolve();calls.push("returned");return raw;},
+    titan:async body=>{
+      calls.push("titan");
+      assert.deepEqual(body,{inputMint:from,outputMint:to,amount:inAmount,slippageBps:50});
+      return titan;
+    },
+  });
+  const best=await result(r,"quote_route",args);
+  assert.deepEqual(calls.slice(0,2).sort(),["jupiter","titan"]);
+  assert.equal(r.calls.filter(c=>c.method==="getMultipleAccounts" &&
+    c.params[0].join() === [from,to,name(SYSVAR_CLOCK_PUBKEY)].join()).length,1);
+  assert.equal(best.jupiter,"quoted");
+  assert.equal(best.titan,"quoted");
+  assert.deepEqual(best.routes.map(route=>route.venue),["titan","jupiter","lean"]);
+  const [top]=best.routes;
+  assert.equal(top.provider,"Titan Exchange");
+  assert.equal(top.amount_out,titan.outAmount);
+  assert.equal(top.minimum_out,titan.otherAmountThreshold);
+  assert.equal(top.impact_bps,null);
+  assert.equal(top.mint_slot,best.routes[1].mint_slot);
+  assert.equal(top.build_args,null);
+  assert.doesNotMatch(JSON.stringify(best),/swapInstruction|data_base64|tables/);
+  titan=packet(BigInt(outAmount)-1n);
+  const reverse=await result(r,"quote_route",args);
+  assert.deepEqual(reverse.routes.map(route=>route.venue),["jupiter","titan","lean"]);
+  // An inflated output, not backed by the instruction, cannot win the comparison.
+  titan={...packet(BigInt(outAmount)+1n),swapInstruction:titan.swapInstruction};
+  const tampered=await result(r,"quote_route",args);
+  assert.equal(tampered.titan,"unavailable");
+  assert.deepEqual(tampered.routes.map(route=>route.venue),["jupiter","lean"]);
+  titan=packet(1000000n);
+  r.tools=ammTools(r.rpc,r.rpc,{jupiter:async()=>{throw Error("do-not-echo");},titan:async()=>titan});
+  const local=await result(r,"quote_route",args);
+  assert.equal(local.jupiter,"unavailable");
+  assert.deepEqual(local.routes.map(route=>route.venue),["lean","titan"]);
+  assert(!JSON.stringify(local).includes("do-not-echo"));
+});
+
+test("a delayed provider cannot leave an expired alternative in first place", async t => {
+  t.mock.timers.enable({apis:["Date"],now:Date.now()});
+  const f=fixture({native:true}), r=relay(f);
+  r.tools=ammTools(r.rpc,r.rpc,{
+    jupiter:async()=>jupiterFixture(f),
+    titan:async()=>{await Promise.resolve();t.mock.timers.tick(120000);throw Error("do-not-echo");},
+  });
+  const report=await result(r,"quote_route",{
+    input_mint:name(f.a),output_mint:name(f.b),amount_in:"100000000",slippage_bps:50,
+  });
+  assert.deepEqual(report.routes.map(route=>route.venue),["lean"]);
+  assert.equal(report.jupiter,"unavailable");
+  assert.equal(report.titan,"unavailable");
+  assert(!JSON.stringify(report).includes("do-not-echo"));
+});
+
+test("Titan is optional and isolated from other venues, and skips unsupported mints", async () => {
+  const f=fixture({native:true}), r=relay(f), from=name(f.a), to=name(f.b);
+  const args={input_mint:from,output_mint:to,amount_in:"10000",slippage_bps:50,venue:"titan"};
+  const off=await result(r,"quote_route",args);
+  assert.equal(off.titan,"not_configured");
+  assert.equal(off.jupiter,"not_requested");
+  assert.equal(off.compared,0);
+  await fails(r,"quote_route",{...args,venue:"unknown"},/venue/);
+  let calls=0;
+  const sources={jupiter:async()=>{calls++;throw Error("do-not-echo");},titan:async()=>{calls++;return null;}};
+  r.tools=ammTools(r.rpc,r.rpc,sources);
+  const missing=await result(r,"quote_route",args);
+  assert.equal(missing.titan,"no_route");
+  assert.equal(missing.jupiter,"not_requested");
+  assert.equal(calls,1);
+  assert(!r.calls.some(c=>c.method==="getProgramAccounts"));
+  const tax=fixture({sideA:1}), chain=relay(tax);
+  chain.tools=ammTools(chain.rpc,chain.rpc,sources);
+  const blocked=await result(chain,"quote_route",{...args,input_mint:name(tax.a),output_mint:name(tax.b),venue:"all"});
+  assert.equal(calls,1);
+  assert.equal(blocked.titan,"unavailable");
+  assert.equal(blocked.jupiter,"unavailable");
+  assert.deepEqual(blocked.routes.map(route=>route.venue),["lean"]);
 });
 
 test("existing position add, remove and claim verify the NFT, balances and exact reviewed action", async () => {

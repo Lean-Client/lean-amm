@@ -22,7 +22,8 @@ import { portfolioExtras } from "./portfolioExtras.js";
 import { setupDiscover } from "./discover.js";
 import { setupMarkets } from "./markets.js";
 import { poolButton,bindPoolChecks,mountChecks } from "./verification.js";
-import { createJupiter, buildJupiter, verifyJupiter, viaStakeV2, buildStakeV2, viaPoolsV2, buildPoolsV2 } from "./routes.js";
+import { rankRoute } from "./routeRank.js";
+import { createRouter, buildExternal, verifyExternal, viaStakeV2, buildStakeV2, viaPoolsV2, buildPoolsV2 } from "./routes.js";
 import { pickToken, setUpPicker, icon, guardIcons } from "./picker.js";
 
 globalThis.Buffer = globalThis.Buffer || Buffer;
@@ -179,9 +180,9 @@ async function walletSign(tx, check, onRejected, signers) {
   if (versionOne) signed=await finishV1(tx,out.signedTransaction,signers,options);
   else if (isReceiptTransaction(tx)) signed=await verifyReceipt(connection,tx,out.signedTransaction,options);
   else if (tx.version===0) {
-    // Jupiter requires its own account-snapshot and balance-delta checks.
+    // External swaps require their own account-snapshot and balance-delta checks.
     const {current,reviewFee}=options;
-    signed=await verifyJupiter(tx,out.signedTransaction,{current,reviewFee});
+    signed=await verifyExternal(tx,out.signedTransaction,{current,reviewFee});
   } else {
     signed=await signSwap(tx.compileMessage(),out.signedTransaction,signers,options);
   }
@@ -428,30 +429,46 @@ function quote() {
   const decIn=shape?.decIn ?? meta.decIn ?? (sel.from===SOL?9:tokens.info(sel.from).decimals);
   const decOut=shape?.decOut ?? meta.decOut ?? (sel.to?tokens.info(sel.to).decimals:null);
   const amount=decIn==null?null:parseUnits($("swapIn").value,decIn);
-  const jup=read(amount);
+  const quotes=read(amount);
   const all = amount && sel.to ? find(amount) : shapes;
-  if (amount && jup.route && jup.decIn===decIn && jup.decOut===decOut) all.push(jup.route);
-  const best = amount ? all.reduce((b,r)=>!b || r.out>b.out ? r : b,null) : shape;
+  if (amount && quotes.decIn===decIn && quotes.decOut===decOut) {
+    for (const r of [quotes.route,quotes.titan]) if (r) all.push(r);
+  }
+  const ranked=amount ? all.map(r=>({
+    route:r,venue:isExternal(r)?r.kind:"lean",amount_out:r.out,minimum_out:minimum(r),
+  })).sort(rankRoute) : [];
+  const best=amount?ranked[0]?.route:shape;
+  const comparison=new Map();
+  for (const entry of ranked) {
+    if (entry.amount_out && !comparison.has(entry.venue)) comparison.set(entry.venue,entry.amount_out);
+  }
   const short = amount && !best ? all.short : null;
   const out = best && amount ? best.out : 0n;
   let impact = 0, spot = null;
   if (best?.kind==="v2") {
     spot=next.spot(best); impact=next.impact(best,amount);
-  } else if (best && ["stakeV2","hopV2","jupiter"].includes(best.kind)) {
+  } else if (best && ["stakeV2","hopV2","jupiter","titan"].includes(best.kind)) {
     impact=best.impact;
     if(amount && out)spot=ratio(out,decOut,amount,decIn);
   } else if (best) {
     spot = routeRate(best,settings.slip,stakePool);
     if (spot && amount && out) impact = Math.max(0, 1 - ratio(out, decOut, amount, decIn) / spot);
   }
-  const min = !best || !out ? 0n : ["jupiter","hopV2"].includes(best.kind) ? best.min :
-    best.kind === "sell" ? sp.withdrawQuote(stakePool, best.minL)
-    : best.kind === "stake" || best.kind === "unstake" ? out : amm.atLeast(out, settings.slip);
-  const progIn=best?.progIn ?? jup.progIn ?? amm.TOKEN, progOut=best?.progOut ?? jup.progOut ?? amm.TOKEN;
+  const min=ranked[0]?.minimum_out??0n;
+  const progIn=best?.progIn ?? quotes.progIn ?? amm.TOKEN, progOut=best?.progOut ?? quotes.progOut ?? amm.TOKEN;
   return {best,short,decIn,decOut,progIn,progOut,amount,out,min,impact,spot,bal:spendableOf(sel.from,progIn),
-    count:all.length,external:jup.status,compared:all.some(b=>b.kind==="jupiter")&&all.length>1};
+    count:all.length,external:quotes.status,comparison};
 }
 
+const providers={lean:"Lean",jupiter:"Jupiter",titan:"Titan Exchange"};
+const isExternal=b=>b?.kind==="jupiter" || b?.kind==="titan";
+function minimum(b) {
+  if (!b.out) return 0n;
+  if (isExternal(b) || b.kind==="hopV2") return b.min;
+  if (b.kind==="sell") return sp.withdrawQuote(stakePool,b.minL);
+  if (b.kind==="stake" || b.kind==="unstake") return b.out;
+  return amm.atLeast(b.out,settings.slip);
+}
 const usesV2=b=>["v2","stakeV2","hopV2"].includes(b?.kind);
 function routeWarnings(b, expanded=false) {
   return (b.first ? next.warnings(b.first.p,expanded) : "")+next.warnings(b.p,expanded);
@@ -461,11 +478,12 @@ function routeSummary(q){
   const checking=q.external==="loading";
   line.hidden=!q.amount || !sel.to || (!b&&!checking);
   if(line.hidden)return;
-  const name=!b?"Checking routes…":b.kind==="jupiter"?"Jupiter · "+b.label :
+  const name=!b?"Checking routes…":isExternal(b)?providers[b.kind]+" · "+b.label :
     ({stakeV2:"Stake → Lean v2",hopV2:"Lean v2 · 2 pools",v2:"Lean v2",hop:"Lean v1 · 2 pools",
       buy:"Stake → Lean v1",sell:"Lean v1 → Unstake",stake:"Stake SOL",unstake:"Unstake lSOL"})[b.kind]||"Lean v1";
-  const detail=!b?"":checking?"Checking Jupiter…":q.compared?"Best output across Lean and Jupiter":q.count>1?q.count+" routes compared":
-    q.external==="unavailable"?"Jupiter unavailable":"";
+  const compared=[...q.comparison.keys()].map(v=>providers[v]).join(" · ");
+  const detail=!b?"":checking?"Comparing routes…":q.comparison.size>1?"Best output across "+compared:
+    q.count>1?q.count+" routes compared":q.external==="unavailable"?"External quotes unavailable":"";
   line.innerHTML=`<div><span>Route</span><b>${esc(name)}</b></div>${detail?`<small>${esc(detail)}</small>`:""}`+
     (q.min && !["stake","unstake","sell"].includes(b.kind)?`<div><span>Minimum received</span><b>${plain(q.min,q.decOut)} ${esc(sym(sel.to))}</b></div>`:"");
 }
@@ -474,7 +492,7 @@ function routeSummary(q){
 async function buildSwap(q, previousStake) {
   const b = q.best, payer = user, priority = settings.prio;
   if (b.kind==="v2") return next.swap(connection,payer,q,priority);
-  if (b.kind==="jupiter") return buildJupiter(connection,payer,q,priority);
+  if (isExternal(b)) return buildExternal(connection,payer,q,priority);
   if (b.kind==="stakeV2") return buildStakeV2(connection,payer,q,priority,previousStake,next.swap);
   if (b.kind==="hopV2") return buildPoolsV2(connection,payer,q,priority,next.swap);
   const current = await refreshTrade(connection, program, q, previousStake);
@@ -488,7 +506,7 @@ async function buildSwap(q, previousStake) {
 /** How far below lSOL's own value an lSOL → SOL trade on the market pays (0 when it isn't one). */
 function lsolDiscount(q) {
   if (!stakePool || !q.best || sel.to !== SOL || !q.amount || !q.out) return 0;
-  const lsol = ["amm","v2","jupiter"].includes(q.best.kind) && sel.from === LSOL ? q.amount : ["hop","hopV2"].includes(q.best.kind) && q.best.via === LSOL ? q.best.mid : 0n;
+  const lsol = ["amm","v2","jupiter","titan"].includes(q.best.kind) && sel.from === LSOL ? q.amount : ["hop","hopV2"].includes(q.best.kind) && q.best.via === LSOL ? q.best.mid : 0n;
   if (!lsol) return 0;
   const worth = sp.withdrawQuote({ ...stakePool, solWithdrawalFee: { numerator: 0n, denominator: 0n } }, lsol);
   return worth ? 1 - Number(q.out) / Number(worth) : 0;
@@ -533,7 +551,7 @@ function renderSwap() {
     const [a, b, x] = sel.inverted ? [sel.to, sel.from, 1 / q.spot] : [sel.from, sel.to, q.spot];
     const unitUsd = usdOf(10n ** BigInt(sel.inverted ? q.decOut : q.decIn), sel.inverted ? q.decOut : q.decIn, a);
     $("rateBtn").innerHTML = `1 ${esc(sym(a))} = ${num(x)} ${esc(sym(b))}${unitUsd ? ` <span style="color:var(--ink-3)">(${dollars(unitUsd)})</span>` : ""} <span aria-hidden="true">⇄</span>`;
-    $("impactLine").textContent = q.amount && q.out && (q.best.p || q.best.kind==="jupiter") ? `${(q.impact * 100).toFixed(2)}% impact` : "";
+    $("impactLine").textContent = q.amount && q.out && q.impact!=null && (q.best.p || isExternal(q.best)) ? `${(q.impact * 100).toFixed(2)}% impact` : "";
     $("impactLine").className = "impact num " + (q.amount && q.out ? impactClass(q.impact) : "");
   } else { $("rateBtn").innerHTML = ""; $("impactLine").textContent = ""; }
 
@@ -561,12 +579,12 @@ function renderSwap() {
       fact("Estimated remainder",plain(b.midOut-b.mid,b.decMid)+" "+esc(sym(b.via)));
     facts+=next.swapFacts(b.leg?{...q,best:b.leg,impact:next.impact(b.leg,b.mid)}:q,fact)+
       fact(b.first?"Total slippage tolerance":"Slippage tolerance",settings.slip/100+"%");
-  } else if(q.best?.kind==="jupiter"){
+  } else if(isExternal(q.best)){
     const b=q.best;
-    facts=fact("Route","Jupiter · "+esc(b.label))+
+    facts=fact("Route",providers[b.kind]+" · "+esc(b.label))+
       (b.via?fact("Via",esc(sym(b.via))):"")+
       fact("Minimum received",plain(q.min,q.decOut)+" "+esc(sym(sel.to)))+
-      fact("Price impact",(q.impact*100).toFixed(2)+"%",impactClass(q.impact))+
+      (q.impact==null?fact("Price impact","Unavailable","warn"):fact("Price impact",(q.impact*100).toFixed(2)+"%",impactClass(q.impact)))+
       fact("Slippage tolerance",settings.slip/100+"%")+
       fact("Account rent","New token accounts may require SOL.");
   } else if (q.best) {
@@ -605,6 +623,11 @@ function renderSwap() {
     facts += fact("Route", (next.live && cp ? "V1 · " : "") + route_);
     if (stakePool && !["amm","hop"].includes(b.kind)) facts += fact("lSOL rate", `1 lSOL = ${sp.rate(stakePool).toFixed(6)} SOL`);
   }
+  if (q.comparison.size>1) {
+    for (const [venue,out] of q.comparison) {
+      facts+=fact(providers[venue]+" quote",plain(out,q.decOut)+" "+esc(sym(sel.to)));
+    }
+  }
   $("swapFacts").innerHTML = facts;
   $("more").hidden = !q.best;
 
@@ -627,8 +650,8 @@ function renderSwap() {
   const disc = lsolDiscount(q);
   if (invalidAmount) note.textContent = `Enter a positive decimal number with up to ${q.decIn} decimal places. Use a period for the decimal point.`;
   else if (!q.amount && sel.to && !q.best) note.textContent = "Enter an amount to check available routes.";
-  else if (!q.best && q.external==="loading") note.textContent = "Checking Jupiter…";
-  else if (!q.best && q.external==="unavailable") note.textContent = "No local quote. Jupiter is unavailable for this pair right now.";
+  else if (!q.best && q.external==="loading") note.textContent = "Checking routes…";
+  else if (!q.best && q.external==="unavailable") note.textContent = "No local quote. External quotes are unavailable for this pair right now.";
   else if (readError && !pools.length && !q.best) note.textContent = "Pool data is unavailable. Retrying shortly.";
   else if (sel.to && !loadedOnce && !q.best) note.textContent = "Checking routes…";
   else if (q.amount && q.best && (!q.out || !q.min)) note.textContent = "This amount produces no usable minimum. Adjust it or pick a different pair.";
@@ -936,7 +959,7 @@ async function run(button, label, build, after) {
     check();
     const sig = await amm.send(reader, payer, built, async (tx) => {
       check();
-      // v1 launches, Jupiter quotes and v0 receipts already require their
+      // v1 launches, external quotes and v0 receipts already require their
       // own simulations. Check ordinary legacy AMM transactions here too.
       if (tx instanceof Transaction) {
         busy.querySelector(":scope > span").textContent="Simulating on Solana…";
@@ -1035,7 +1058,7 @@ $("swapGo").onclick = () => {
   const address = (label, mint) => fact(label, `<a class="address" target="_blank" rel="noopener" href="${solscan("token", mint)}">${esc(mint)}</a>`);
   const midMint = q.best.via || (["buy","sell"].includes(q.best.kind) ? LSOL : "");
   const wrapped = ["amm","hop"].includes(q.best.kind) && [sel.from,sel.to,midMint].includes(SOL) ||
-    q.best.kind==="jupiter" && [sel.from,sel.to].includes(SOL);
+    isExternal(q.best) && [sel.from,sel.to].includes(SOL);
   $("rvFacts").innerHTML = fact("Rate", rate) + $("swapFacts").innerHTML +
     address("Pay mint",sel.from) + (midMint ? address("Via mint",midMint) : "") + address("Receive mint",sel.to) +
     (wrapped ? fact("Wrapped SOL", "Closes your associated WSOL account and returns its full balance as SOL.") : "") +
@@ -1832,7 +1855,7 @@ const io = {
     $("lLegacy").checked=false; $("lLock").checked=true; $("lFee").value="0.3";
   }
 };
-const external=createJupiter(renderSwap);
+const external=createRouter(renderSwap);
 const markets=setupMarkets({api:API,mainnet:()=>chain==="solana:mainnet",refreshMarkets:loadPools,connection:()=>connection,pools:()=>[...next.state.pools,...pools],store,legacyProgram:program,
   ready:()=>loadedOnce||readError,nativeInfo,onMarket(href){history.pushState(null,"",href); showView();}});
 const discover=setupDiscover({root:$("discoverRoot"),markets,legacyProgram:program});
