@@ -30,6 +30,7 @@ The `main` branch contains the **web client for both versions** and the **v1 on-
 | Review the Titan Argos adapter | [Lean AMM v2 venue, pool discovery and replay instructions](integrations/titan/) |
 | Add Lean AMM v2 to a router | Read the [routing integration guide](https://leanclient.app/docs#amm-routing), try the [ExactIn example](web/examples/route-v2.mjs) and replay [the same pool](tests/fixtures/router-v2.json) in [LiteSVM](tests/examples/router_v2.rs). |
 | Build a v2 integration | The [JavaScript examples](https://amm.leanclient.app/docs#v2-agents) use [`v2client.js`](web/src/v2client.js) to check the deployment and prepare an unsigned swap. The [v2 client guide](web/V2.md) shows how to model a launch and reproduce browser checks. |
+| Review v2 source claims | [Eight claims and their examples](verification/v2/PROMISES.md) · [Lean declarations](verification/v2/Promises.lean) · [Replay](verification/v2/README.md#replay) |
 | Check v2 evidence | Review the [release checks](https://amm.leanclient.app/docs#v2-checks) and the [v2 build, proof assumptions and replay examples](https://proofs.leanclient.app/amm-v2). |
 | Work on v1 | See the [program and instructions](#the-program), [proof scope](#what-is-proven), [tests](#tests), [build comparison](#build-deploy-verify) and [pool fee example](#opening-a-pool-with-a-fee). |
 | Write a new Lean program | Start with [Lean Solana Kit](#write-your-own-program-in-lean). |

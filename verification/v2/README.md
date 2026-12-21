@@ -4,6 +4,10 @@ These modules extend the published Lean proofs for the mainnet executable with S
 
 At finalized mainnet slot 481,104,686 the ELF matched the first 44,616 bytes of the deployment, followed by 44,616 zero bytes. The full padded payload hashes to `a63b91054d46052e87021c84cf9904d2f368b8385ca6a59a3b91c6d21fa4181d`. The [review brief](REVIEW.md) lists the remaining obligations.
 
+## Review the source promises
+
+[Eight AMM v2 claims](PROMISES.md) cover fees, both fee placements on swaps, liquidity changes, locks, vesting and adjustments. [Read the declarations](Promises.lean) separately from the proof code. Each statement requires both a general proof and a checked example of the specified case. These source checks are separate from the executable settlement results below.
+
 ## Ordinary swap execution
 
 [`Ordinary.settled`](Ordinary.lean) starts with a successful tag 3 exit in the ordinary `Spec.run` interpreter. Under the conditions below, the original receiving account gains at least the specified minimum at exit. The four token records retain their serialized identity fields. The input vault gains exactly what the input wallet loses, and the output wallet gains exactly what the output vault loses. These statements compare natural numbers, so unsigned wrap cannot satisfy them.
@@ -75,4 +79,4 @@ nice -n 19 sh replay.sh
 LEAN_NUM_THREADS=4 nice -n 19 lake --no-cache env sh "$extension/check.sh"
 ```
 
-The inventory checks all 394 theorem declarations across seven modules, including generated and private declarations, for dependencies outside `propext`, `Classical.choice` and `Quot.sound`. Five positive swaps cover both directions. The checks reject 15 corrupted exits, 25 instruction deletions, two syscall substitutions and 100 changes to transfer descriptors across both legs. They also check a synthetic withheld credit, four positive-minimum payouts and rejection of an unknown syscall. The [signer checks](Transfer.md#regression-tests) and the ordinary and fee checks above run in the same script. These finite tests do not enumerate all executions.
+The extension replay first checks the eight source promises and their witnesses. The settlement inventory then checks all 394 theorem declarations across seven modules, including generated and private declarations, for dependencies outside `propext`, `Classical.choice` and `Quot.sound`. Five positive swaps cover both directions. The checks reject 15 corrupted exits, 25 instruction deletions, two syscall substitutions and 100 changes to transfer descriptors across both legs. They also check a synthetic withheld credit, four positive-minimum payouts and rejection of an unknown syscall. The [signer checks](Transfer.md#regression-tests) and the ordinary and fee checks above run in the same script. These finite tests do not enumerate all executions.
