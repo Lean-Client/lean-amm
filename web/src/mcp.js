@@ -5,6 +5,7 @@ import { PublicKey } from "@solana/web3.js";
 import * as amm from "./amm.js";
 import { poolable } from "./tokens.js";
 import { V2_ENABLED } from "./v2deployment.js";
+import { farmTools } from "./mcpFarms.js";
 import { v2About, v2Tools } from "./mcpV2.js";
 
 export const PROGRAM = "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
@@ -249,6 +250,7 @@ export function ammTools(rpc, v2Rpc = rpc, sources = {}) {
       scope: V2_ENABLED ? "list_pools, get_pool, quote_swap and build_swap are v1 only. Use quote_route to compare v2 paths with available Jupiter and Titan Exchange quotes. All AMM instruction builders require funded token accounts, including WSOL."
         : "One v1 pool per swap, including launch curves. No v2, multihop routing, staking or native SOL wrapping. The builder excludes token accounts with required memos or CPI guards.",
       ...(V2_ENABLED ? { v2: v2About } : {}),
+      farms: "Discover exact program addresses using list_farms on Lean MCP. Use inspect_farm before prepare_farm_deposit. Withdraw the entire position with prepare_farm_withdrawal. Only reviewed adapters build instructions.",
       fair_launch: "Use lean-launch for Fair Launch reviews. When extended_quote is true, inspect quote_controls for current and scheduled transfer_fee rates and caps, transfer_hook, and mint, freeze, fee and hook authorities. Deposits count after transfer fees. Claims and refunds can be reduced by fees or blocked by a hook or freeze. Review current terms and wallet credit before signing.",
       limits: "These reads check accounts against a pinned program address. Program upgrades, mint controls and reserves can change after a read.",
       review: "Select mints by address and inspect mint and freeze authorities. Use the same pool and input for quote and build. Keep the approved minimum output. Verify and simulate the instruction before wallet approval.",
@@ -268,6 +270,7 @@ export function ammTools(rpc, v2Rpc = rpc, sources = {}) {
         minimum_out: unitsArg("Positive minimum in output base units approved from the quote. Never loosen it on retry.") },
       (a) => swap(rpc, a, true)),
     ...(V2_ENABLED ? v2Tools(v2Rpc, { need, bytes, pk, read, keyArg, unitsArg, tool, sources }) : []),
+    ...farmTools({rpc:sources.farmRpc||v2Rpc,query:sources.farmEvidence,tool,keyArg,unitsArg}),
   ];
   return {
     list: () => entries.map(({ run, ...schema }) => schema),

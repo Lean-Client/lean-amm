@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { PROGRAM, ammTools, handleMcp, protocols } from "../src/mcp.js";
-import { readV2ForTools } from "./rpc.js";
+import { readV2ForTools, readFarmForTools } from "./rpc.js";
 import marketFeed from "./market.js";
 import jupiter from "./jupiter.js";
 import titan from "./titan.js";
@@ -24,6 +24,7 @@ function sources(req) {
     });
   }
   return {
+    farmRpc: (method, params) => readFarmForTools(req,method,params),
     history: () => invoke(marketFeed, "GET", {feed:"v2"}),
     titan: isTitanConfigured() ? body => invoke(titan,"POST",{},body) : null,
     jupiter: (body, direct) => invoke(jupiter,"POST",direct ? {venue:"damm"} : {},body),

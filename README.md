@@ -21,6 +21,8 @@ Only use funds you can afford to lose.
 
 ## Build with Lean AMM
 
+[Lean Farms integration](web/FARMS.md) covers public listings, agent checks, unsigned deposits and full exits for supported protocols.
+
 The `main` branch contains the **web client for both versions** and the **v1 on-chain program and proofs**.
 
 | Goal | Start here |

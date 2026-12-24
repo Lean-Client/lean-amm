@@ -1,0 +1,120 @@
+  <div class="fm">
+    <div class="fm-top">
+      <div>
+        <h1>Lean Farms</h1>
+        <p>Explore Solana programs and check how deposits and exits work.</p>
+      </div>
+      <div class="fm-actions">
+        <a class="act" href="/agents#farms">Agent guide ↗</a>
+        <button type="button" class="act primary" aria-expanded="false" aria-controls="farmPublish" id="farmShow">+ List a farm</button>
+      </div>
+    </div>
+    <section class="card fm-publish" aria-labelledby="farmPubTitle" id="farmPublish" hidden>
+      <div>
+        <h2 id="farmPubTitle">List a mainnet program</h2>
+        <p>Publish its address and description in the public Directory. Anyone can inspect a listing. Deposits require a separate adapter for that program’s deposit and withdrawal rules.</p>
+        <p>Already in the Directory? <a href="https://github.com/Lean-Client/lean-amm/issues/new?template=farm-adapter.md" target="_blank" rel="noopener noreferrer">Request an adapter ↗</a> with source code, account layouts and exit instructions. <a href="/docs#farm-adapter">Adapter guide →</a></p>
+      </div>
+      <form id="farmRegister">
+        <label>Program address<input id="farmPubKey" required spellcheck="false" autocomplete="off" autocapitalize="none" placeholder="Public Solana program address"></label>
+        <label>Farm name<input id="farmPubName" required minlength="2" maxlength="40" placeholder="2–40 characters"></label>
+        <label>Description<textarea id="farmPubDesc" required minlength="15" maxlength="180" rows="2" placeholder="Deposit asset, how rewards accrue and when users can exit"></textarea></label>
+        <p>Use plain text without links. Keep wallet secrets private.</p>
+        <label class="fm-confirm"><input type="checkbox" required id="farmConsent"> Publish these details to the public Directory.</label>
+        <div class="fm-actions">
+          <button class="act primary" id="farmPublishButton">Publish listing</button>
+          <button type="button" class="act" id="farmCancel">Close</button>
+        </div>
+        <p role="status" id="farmListed"></p>
+      </form>
+    </section>
+    <div class="fm-grid">
+      <aside class="fm-shelf" aria-labelledby="farmBrowse">
+        <div class="card">
+          <div class="fm-row">
+            <h2 id="farmBrowse">Directory</h2>
+            <button class="fm-link" id="farmRefresh" type="button">Refresh</button>
+          </div>
+          <form id="farmFind" role="search">
+            <input aria-label="Find a farm by name or inspect a program address" placeholder="Name or program address" type="search" id="farmFilter" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <button type="submit" class="act" aria-label="Open program" title="Open program">→</button>
+          </form>
+          <p id="farmListStatus" role="status">Loading farms…</p>
+          <nav aria-label="Farm programs" id="farmList"></nav>
+        </div>
+        <p class="fm-disclosure">Community listings can use any name. Match the full address before you interact. Review-only farms have no deposit adapter. <a href="/docs#farms">How Farms works →</a></p>
+      </aside>
+      <article class="card fm-focus" aria-labelledby="farmTitle" id="farmPanel" tabindex="-1">
+        <div class="fm-profile">
+          <div class="fm-row">
+            <h2 id="farmTitle">Inspect a program</h2>
+            <button type="button" class="fm-link" id="farmRetry" hidden>Recheck</button>
+          </div>
+          <div class="fm-id" id="farmId" hidden>
+            <code id="farmAddress"></code><button class="fm-link" type="button" id="farmCopy">Copy</button>
+          </div>
+          <p role="status" id="farmState">Choose a listing or paste a mainnet program address.</p>
+        </div>
+        <div id="farmReview" hidden>
+          <p id="farmDescription" class="fm-part" hidden></p>
+          <div id="farmMetrics" class="fm-metrics"></div>
+          <div id="farmAlerts"></div>
+          <section class="fm-part" aria-labelledby="farmEvidence">
+            <div class="fm-row">
+              <h3 id="farmEvidence">Proof coverage</h3>
+              <a class="fm-link" id="farmProofs">View statements ↗</a>
+            </div>
+            <div class="fm-proofs">
+              <span>Model <b id="farmModel"></b></span>
+              <span>Source <b id="farmSource"></b></span>
+              <span>Bytecode <b id="farmCode"></b></span>
+            </div>
+            <p id="farmChecked" hidden></p>
+            <p>Each proof covers a specific claim. Check its assumptions and how it relates to the deployed code.</p>
+            <details>
+              <summary>Deployment &amp; accounts</summary>
+              <dl id="farmDeployment"></dl>
+              <div id="farmEvidenceLinks"></div>
+            </details>
+          </section>
+          <section class="fm-part" id="farmTerms" aria-labelledby="farmTermsTitle">
+            <h3 id="farmTermsTitle">Exit terms &amp; risks</h3>
+            <p id="farmRewards"></p>
+            <p id="farmExit"></p>
+            <div id="farmRisks"></div>
+          </section>
+          <section class="fm-part" id="farmPosition" aria-labelledby="farmPositionTitle" hidden>
+            <h3 id="farmPositionTitle">Preview a position</h3>
+            <p>Only enter a public wallet address. Lean MCP reads the position and simulates transactions without signing or sending.</p>
+            <form id="farmLookup">
+              <input id="farmWallet" required aria-label="Public wallet address" placeholder="Public wallet address" spellcheck="false" autocomplete="off" autocapitalize="none">
+              <button class="act" id="farmRead">Check position</button>
+            </form>
+            <p id="farmBalance" role="status"></p>
+            <form id="farmPreview" hidden>
+              <label>Deposit amount in SOL<input required inputmode="decimal" id="farmAmount" autocomplete="off" placeholder="0.00"></label>
+              <div class="fm-actions">
+                <button class="act primary" id="farmDeposit">Preview deposit</button>
+                <button type="button" class="act" id="farmExitButton" hidden>Preview full exit</button>
+              </div>
+              <div id="farmSimulation" role="status"></div>
+              <dl id="farmResult"></dl>
+              <div id="farmTransfer" hidden>
+                <button id="farmPrepare" type="button" class="act">Copy agent request</button>
+                <p>Includes your public wallet address. Your agent will prepare an unsigned transaction for review.</p>
+              </div>
+            </form>
+          </section>
+          <div class="fm-agent">
+            <div>
+              <h3>Ask your agent</h3>
+              <p>Copy a read-only review request for <a href="/agents#farms">Lean MCP</a>.</p>
+            </div>
+            <button type="button" id="farmPrompt" class="act">Copy prompt</button>
+          </div>
+        </div>
+        <textarea id="farmFallback" readonly rows="4" hidden aria-label="Select and copy"></textarea>
+      </article>
+    </div>
+    <noscript>Enable JavaScript to use the farm directory.</noscript>
+  </div>

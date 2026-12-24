@@ -12,7 +12,7 @@ import { jupiterPacket } from "../src/routeRelay.js";
 import { titanPacket } from "../src/titanRelay.js";
 import { isTitanConfigured } from "../src/titanServer.js";
 import { V2_ENABLED, V2_PROGRAM, v2AccountScan, v2PageCall, v2Frame, v2LaunchPacket, v2AtomicLaunch, v2LaunchV1, v2HookPacket, v2Simulation } from "../src/v2deployment.js";
-export { readV2ForTools };
+export { readV2ForTools, readFarmForTools };
 // The v1 index and launch curves must never interpret a v2 account as v1.
 const V1_PROGRAM = "AMXwyCL9aEBrbEWdMEi1ro89VCwPhNrQPdeRkGCf9n8E";
 const PROGRAM = process.env.LEAN_AMM_PROGRAM && process.env.LEAN_AMM_PROGRAM !== V2_PROGRAM
@@ -136,7 +136,7 @@ function clientIp(req) {
 
 // Both the page and v2 tools use the same server-side node and response limits.
 // Keep upstream failures local, including errors that embed the request URL.
-async function readUpstream(id, method, params) {
+async function readUpstream(id, method, params, detectLag=false) {
   const upstream = await fetch(UPSTREAM, {
     method: "POST", redirect: "error",
     headers: { "Content-Type": "application/json" },
@@ -153,6 +153,7 @@ async function readUpstream(id, method, params) {
   }
   const payload = Buffer.concat(parts);
   const envelope = JSON.parse(payload.toString("utf8"));
+  if (detectLag && envelope?.error?.code===-32016) return {behind:true};
   if (!envelope || typeof envelope !== "object" || Array.isArray(envelope) ||
       envelope.error || !Object.hasOwn(envelope, "result")) return null;
   return { envelope, payload };
@@ -196,6 +197,42 @@ async function readV2ForTools(req, method, params) {
     const { envelope } = await readUpstream(1, method, params);
     if (envelope.jsonrpc === "2.0" && envelope.id === 1) return envelope.result;
   } catch { /* Drop upstream errors and request details. */ }
+  throw Error("Read unavailable");
+}
+
+// Internal only. The adapter constructs every message and account list.
+// No packets from MCP arguments or the public RPC relay reach this path.
+async function readFarmForTools(req,method,params) {
+  if(method==="getGenesisHash")return readV2ForTools(req,method,params);
+  if(method==="getMultipleAccounts"){
+    // Some readers trail the independent proof snapshot by a slot.
+    try{return await readV2ForTools(req,method,params);} catch {
+      await new Promise(resolve=>setTimeout(resolve,750));
+      return readV2ForTools(req,method,params);
+    }
+  }
+  const [x,y]=params;
+  const allowed=method==="getMinimumBalanceForRentExemption" && [49,165].includes(x) ||
+    method==="getLatestBlockhash" && x?.commitment==="finalized" && params.length===1 ||
+    typeof x==="string" && x.length<=1644 && (method==="getFeeForMessage" ||
+      method==="simulateTransaction" && y?.sigVerify===false && y.encoding==="base64" &&
+      y.accounts?.encoding==="base64" && [5,6].includes(y.accounts.addresses?.length));
+  if(!allowed || (method!=="getLatestBlockhash" && y?.commitment!=="finalized") ||
+    tooMany(clientIp(req),method==="simulateTransaction")) throw Error("Read unavailable");
+  try {
+    // The RPC pool can hand a finalized blockhash to a reader a few slots
+    // behind. Retry the exact read, without changing commitment or message.
+    for(const delay of [0,500,950]) {
+      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+      const reply=await readUpstream(1,method,params,true);
+      if(reply?.behind)continue;
+      if(reply?.envelope.jsonrpc!=="2.0" || reply.envelope.id!==1) break;
+      const result=reply.envelope.result;
+      if(method==="getFeeForMessage" && result?.value===null ||
+        method==="simulateTransaction" && result?.value?.err==="BlockhashNotFound")continue;
+      return result;
+    }
+  } catch { /* Provider details stay private. */ }
   throw Error("Read unavailable");
 }
 

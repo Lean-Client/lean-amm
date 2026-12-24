@@ -527,7 +527,8 @@ test("the enabled interface keeps v1 and v2 separate and rejects malformed input
   const about = await result(r, "about");
   assert.equal(about.program, PROGRAM);
   assert.equal(about.v2.program, V2_PROGRAM);
-  assert.deepEqual(r.tools.list().map(t => t.name), ["about", "list_pools", "get_pool", "quote_swap", "build_swap", ...about.v2.tools]);
+  assert.deepEqual(r.tools.list().map(t => t.name), ["about", "list_pools", "get_pool", "quote_swap", "build_swap", ...about.v2.tools,
+    "inspect_farm","prepare_farm_deposit","prepare_farm_withdrawal"]);
   assert(r.tools.list().every(t => t.annotations.readOnlyHint && t.inputSchema.additionalProperties === false));
   for (const patch of [{ rpc: "do-not-echo" }, { program: PROGRAM }, { amount_in: "001" }, { amount_in: 4 },
     { amount_in: "18446744073709551616" }, { slippage_bps: -1 }, { slippage_bps: 5001 }, { pool: "bad" }]) {

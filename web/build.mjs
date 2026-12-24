@@ -130,24 +130,28 @@ for (const page of ["docs", "agents"]) {
 await bundle("src/guide.js", "dist/guide.js");
 for (const f of ["guide.js","guide.css","agents.css"]) await copyFile(join("dist",f),join("dist","s",f));
 
-// A single, read-only dashboard shared by both domains. Use the same public
-// assets and navigation as the main app without loading its trading client.
-const revenueTitle = "Revenue &amp; buybacks · Lean Client";
-const revenueDesc = "Track Lean AMM v2 and Fair Launch protocol fees, LEAN purchases and finalized transactions on Solana.";
-const revenueHeader = header
-  .replace(/<title>.*?<\/title>/, `<title>${revenueTitle}</title>`)
-  .replace(/<meta name="description".*>/, `<meta name="description" content="${revenueDesc}">`)
-  .replace(/<meta property="og:title".*>/, `<meta property="og:title" content="${revenueTitle}">`)
-  .replace(/<meta property="og:description".*>/, `<meta property="og:description" content="${revenueDesc}">`)
-  .replace('<link rel="stylesheet" href="guide.css">', '')
-  .replace('</head>', '<link rel="canonical" href="https://leanclient.app/revenue">\n<link rel="stylesheet" href="/s/revenue.css">\n</head>')
-  .replace('data-view="revenue"', 'aria-current="page" data-view="revenue"')
-  .replace('>Lean AMM</span>', '>Lean Client</span>')
-  .replace('aria-label="Lean AMM home"', 'aria-label="Lean Client home"');
-let revenuePage = revenueHeader + await read("revenue.html") +
-  `</main>\n${footer}<script type="module" src="/s/revenue.js"></script></body></html>\n`;
-for (const f of shared) revenuePage = revenuePage.replaceAll('="'+f+'"','="/s/'+f+'"');
-await writeFile("dist/revenue.html",clientLinks(revenuePage)
-  .replace('rel="canonical" href="/revenue"', 'rel="canonical" href="https://leanclient.app/revenue"'));
-await copyFile("revenue.css","dist/s/revenue.css");
-await bundle("src/revenue.js","dist/s/revenue.js");
+// The two read-only dashboards share navigation with the main app but never
+// load its wallet, trading client or RPC settings.
+async function dashboard(page, title, desc, folder = "") {
+  const masthead = header
+    .replace(/<title>.*?<\/title>/, `<title>${title}</title>`)
+    .replace(/<meta name="description".*>/, `<meta name="description" content="${desc}">`)
+    .replace(/<meta property="og:title".*>/, `<meta property="og:title" content="${title}">`)
+    .replace(/<meta property="og:description".*>/, `<meta property="og:description" content="${desc}">`)
+    .replace('<link rel="stylesheet" href="guide.css">', '')
+    .replace('</head>', `<link rel="stylesheet" href="/s/${page}.css">\n</head>`)
+    .replace(`data-view="${page}"`, `aria-current="page" data-view="${page}"`)
+    .replace('>Lean AMM</span>', '>Lean Client</span>')
+    .replace('aria-label="Lean AMM home"', 'aria-label="Lean Client home"');
+  let html = masthead + await read(folder + page + ".html") +
+    `</main>\n${footer}<script type="module" src="/s/${page}.js"></script></body></html>\n`;
+  for (const f of shared) html = html.replaceAll('="'+f+'"','="/s/'+f+'"');
+  await writeFile(`dist/${page}.html`, clientLinks(html).replace('</head>',
+    `<link rel="canonical" href="https://leanclient.app/${page}">\n</head>`));
+  await copyFile(folder + page + ".css", `dist/s/${page}.css`);
+  await bundle(`src/${page}.js`, `dist/s/${page}.js`);
+}
+await dashboard("revenue", "Revenue &amp; buybacks · Lean Client",
+  "Track Lean AMM v2 and Fair Launch protocol fees, LEAN purchases and finalized transactions on Solana.");
+await dashboard("farms", "Lean Farms · Lean Client",
+  "Inspect Solana farms, review proof coverage and preview supported deposits and exits with Lean MCP.", "src/");

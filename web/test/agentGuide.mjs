@@ -32,7 +32,8 @@ export async function checkAgentGuide(page, base, v2) {
   assert.match(await page.textContent("#lean"), /register_program/);
   assert.equal(await page.locator('#lean a[href^="https://proofs.leanclient.app/p/"]').count(),1);
   assert.equal(await page.locator('#proofs a[href="https://proofs.leanclient.app/directory/submit"]').count(),1);
-  assert.equal(await page.locator("article section").count(), v2 ? 11 : 7);
+  assert.equal(await page.locator("article section").count(), v2 ? 12 : 8);
+  assert.match(await page.textContent("article #farms"), /prepare_farm_withdrawal/);
   assert.equal(await clipboard("#copyServer"), "https://leanclient.app/mcp");
   for (const id of ["lean", "amm", "launch", "proofs"]) {
     await page.locator("#" + id + "-tab").click();

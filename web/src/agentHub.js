@@ -16,6 +16,7 @@ const servers = [
       <li><strong>Watch a market.</strong> Use <code>monitor_markets</code> with a pool, its ordered mints and your price, reserve or fee limits. Use <code>screen_programs</code> for up to four program addresses and required proof hashes. Each call checks once. <a href="#monitor">Set up a hosted monitor</a> to keep checking while you’re away.</li>
       <li><strong>Review first.</strong> Stop on missing evidence. Request a fresh quote before preparing an unsigned instruction. Check its accounts, fees and minimum output in your wallet. Only you can approve a signature.</li>
       <li><strong>Markets.</strong> Try <code>list_new_pairs</code>, <code>get_token</code> and <code>quote_route</code>. Use <code>amm_about</code> for the supported programs and units.</li>
+      <li><strong>Farms.</strong> Find a program with <code>list_farms</code>. Use <code>inspect_farm</code> to check its deployment, risks and exit terms. See <a href="#farms">farm simulations and listings</a>.</li>
       <li><strong>Fair Launch.</strong> Browse sales with <code>list_presales</code>, investigate one with <code>review_fair_launch</code> or draft your own with <code>plan_presale</code>. Use <code>launch_about</code> and <code>replay_proofs</code> for the launch programs.</li>
       <li><strong>Validator.</strong> Read <code>get_validator_status</code> to compare local replay with mainnet votes. Get a non-voting setup plan with <code>plan_validator_setup</code>. Run it on your own Linux machine. The tool never starts a process or handles keys.</li>`
   },
