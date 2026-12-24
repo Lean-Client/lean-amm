@@ -1,0 +1,91 @@
+diff --git a/LeanSVM/Runtime.lean b/LeanSVM/Runtime.lean
+--- a/LeanSVM/Runtime.lean
++++ b/LeanSVM/Runtime.lean
+@@ -272,6 +272,12 @@
+   /-- Pluggable CPI callee semantics `(mem, inv) ↦ (rc, proposedMem)` constrained by
+       Agave's writable-account writeback boundary in `sysInvokeSignedC`. -/
+   cpiHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) := defaultCpiHandler
++  /-- Last payload supplied by this invocation to sol_set_return_data. -/
++  returnData : List UInt8 := []
++  /-- Pure test fixture for PDA lookup (memory, seed descriptors, count, program).
++      Defaults to failure. Compiled code always uses the runtime syscall. -/
++  findPda : (UInt64 → UInt8) → Ptr → UInt64 → Ptr → Option (List UInt8 × UInt8) :=
++    fun _ _ _ _ => none
+
+ namespace SvmState
+
+@@ -591,6 +597,20 @@
+   | [] => s
+   | b :: bs => (s.writeU8 addr b).writeBytes (addr + 1) bs
+
++/-- Set return data. The pure model represents an oversized payload trap as an error. -/
++@[noinline] def sysSetReturnData (ptr : Ptr) (len : UInt64) (s : SvmState) : SvmStep Unit :=
++  if len > 1024 then .err 1 s
++  else .ok () { s with returnData := s.readBytes ptr len.toNat }
++
++/-- Find a PDA, returning a status code and writing its address and bump on success. -/
++@[noinline] def sysTryFindProgramAddress (seeds : Ptr) (n : UInt64) (program out bump : Ptr)
++    (s : SvmState) : SvmStep UInt64 :=
++  match s.findPda s.mem seeds n program with
++  | some (address, b) =>
++    if address.length == 32 then .ok 0 ((s.writeBytes out address).writeU8 bump b)
++    else .ok 1 s
++  | none => .ok 1 s
++
+ /-- Read and concatenate `n` Solana `SolBytes` slice descriptors `(ptr: u64, len: u64)` at `valsPtr`. -/
+ def SvmState.readSliceVec (s : SvmState) (valsPtr : UInt64) : Nat → List UInt8
+   | 0 => []
+diff --git a/LeanSVM/Compiler/Lower.lean b/LeanSVM/Compiler/Lower.lean
+--- a/LeanSVM/Compiler/Lower.lean
++++ b/LeanSVM/Compiler/Lower.lean
+@@ -517,6 +517,20 @@
+   | ``LeanSVM.sysLogComputeUnits =>
+     emit (.syscall none "sol_log_compute_units_" #[])
+     return some (.ctorVal 0 #[.erased, .erased])
++  | ``LeanSVM.sysSetReturnData =>
++    let ptr ← valToReg (vals.getD 0 .erased)
++    let len ← valToReg (vals.getD 1 .erased)
++    emit (.syscall none "sol_set_return_data" #[ptr, len])
++    return some (.ctorVal 0 #[.erased, .erased])
++  | ``LeanSVM.sysTryFindProgramAddress =>
++    let seeds ← valToReg (vals.getD 0 .erased)
++    let n ← valToReg (vals.getD 1 .erased)
++    let program ← valToReg (vals.getD 2 .erased)
++    let out ← valToReg (vals.getD 3 .erased)
++    let bump ← valToReg (vals.getD 4 .erased)
++    let res ← freshVReg
++    emit (.syscall (some res) "sol_try_find_program_address" #[seeds, n, program, out, bump])
++    return some (.ctorVal 0 #[.reg res, .erased])
+   | ``LeanSVM.sysMemcpy =>
+     let r0 ← valToReg (vals.getD 0 .erased)
+     let r1 ← valToReg (vals.getD 1 .erased)
+@@ -747,7 +761,8 @@
+       match d.value with
+       | .const n _ _ _ =>
+         if n == ``LeanSVM.SvmStep.err || n == ``LeanSVM.SolanaM.fail ||
+-           n == ``LeanSVM.SolanaM.require || n == ``LeanSVM.sysInvokeSignedC then
++           n == ``LeanSVM.SolanaM.require || n == ``LeanSVM.sysInvokeSignedC ||
++           n == ``LeanSVM.sysSetReturnData then
+           true
+         else if n == ``LeanSVM.SvmStep.ok || isCtor env n then
+           false
+@@ -758,7 +773,8 @@
+                 n == ``LeanSVM.rawStackAlloc || n == ``LeanSVM.sysLog ||
+                 n == ``LeanSVM.sysLog64 || n == ``LeanSVM.sysLogComputeUnits ||
+                 n == ``LeanSVM.sysMemcpy || n == ``LeanSVM.sysMemset ||
+-                n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 then
++                n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 ||
++                n == ``LeanSVM.sysTryFindProgramAddress then
+           false
+         else if visited.contains n then
+           false
+@@ -841,7 +857,8 @@
+   | .let d k =>
+     let hit := match d.value with
+       | .const n _ _ _ =>
+-        n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 || n == ``LeanSVM.sysInvokeSignedC
++        n == ``LeanSVM.sysGetClock || n == ``LeanSVM.sysSha256 || n == ``LeanSVM.sysInvokeSignedC ||
++        n == ``LeanSVM.sysSetReturnData || n == ``LeanSVM.sysTryFindProgramAddress
+       | _ => false
+     hit || containsSyscall k
+   | .jp d k => containsSyscall d.value || containsSyscall k

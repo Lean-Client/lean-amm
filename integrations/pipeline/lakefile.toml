@@ -1,0 +1,16 @@
+name = "lean-pipeline"
+version = "0.1.0"
+defaultTargets = ["Pipeline"]
+
+[[require]]
+name = "lean-svm"
+path = "../compiler"
+
+[[lean_lib]]
+name = "LeanAmmV2"
+
+[[lean_lib]]
+name = "Pipeline"
+
+[[lean_lib]]
+name = "LeanAmm"
