@@ -1,0 +1,126 @@
+{
+  "capturedAt": "2026-12-25T09:22:23.050Z",
+  "market": "BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r",
+  "pool": "FchHhMXdYpYabCi7STzQy8SdGXZjQVezbWpJAEmU1tZn",
+  "strategy": "E8gMMeD23GP9gQgHi38uHiNVkuFkBWh5AtzdhXbLQoC1",
+  "router": "PiPEf4fFBpYXCtgfiWgVWzZNXnq2wZ7bnXidJCTwf34",
+  "mints": [
+    {
+      "mint": "AdESYP8ydY5fU9bwx8aNay3qwQpi9vZTRjszgRnXuxkH",
+      "symbol": "DEMO",
+      "decimals": 6
+    },
+    {
+      "mint": "So11111111111111111111111111111111111111112",
+      "symbol": "wSOL",
+      "decimals": 9
+    }
+  ],
+  "quotes": [
+    {
+      "amount_in": "10000000",
+      "amount_out": "502146",
+      "compute_units": 2594,
+      "fee_mint": "So11111111111111111111111111111111111111112",
+      "integrator_fee": "0",
+      "integrator_fee_mint": "AdESYP8ydY5fU9bwx8aNay3qwQpi9vZTRjszgRnXuxkH",
+      "market": "BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r",
+      "mode": "exact_in",
+      "net_sent": "10000000",
+      "pipeline_fee": "1259",
+      "slot": 536898995,
+      "strategy_accounts": [
+        {
+          "address": "33WGYkxxQBLHtsLWguW5DUxntaVUAWbMcrWy2YiHjgTS",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "address": "CVKgNhZhiDRo9ZhZcjbcjRTRw9spXiLQ4Q223m9vb68M",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "strategy_amount_out": "503405",
+      "total_spend": "10000000"
+    },
+    {
+      "amount_in": "500000",
+      "amount_out": "9678589",
+      "compute_units": 2600,
+      "fee_mint": "So11111111111111111111111111111111111111112",
+      "integrator_fee": "0",
+      "integrator_fee_mint": "So11111111111111111111111111111111111111112",
+      "market": "BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r",
+      "mode": "exact_in",
+      "net_sent": "500000",
+      "pipeline_fee": "1250",
+      "slot": 536898995,
+      "strategy_accounts": [
+        {
+          "address": "FijSMwmwhDuupt4YgB7V4DejtpvP8s5BuPzwQUJzM94c",
+          "signer": false,
+          "writable": true
+        },
+        {
+          "address": "CVKgNhZhiDRo9ZhZcjbcjRTRw9spXiLQ4Q223m9vb68M",
+          "signer": false,
+          "writable": false
+        }
+      ],
+      "strategy_amount_out": "9678589",
+      "total_spend": "501250"
+    }
+  ],
+  "checks": {
+    "checker_version": "0.7.0",
+    "failed_checks": [],
+    "last_error": null,
+    "pending_reason": null,
+    "result": "pass",
+    "router_executable_sha256": "a64eba0501c4426e119570284d950a7f16c00dba63f0f9bc2e6bbd1c318f035c",
+    "run_at": "2026-12-25T09:21:47.226778Z",
+    "running": false,
+    "slot": 536898847,
+    "status": "passed",
+    "strategy_executable_sha256": "ab1c0e8be9c4101682439507aa09b11cff4ea8a15345db8b789613b1b0388e79",
+    "summary": {
+      "fail": 0,
+      "pass": 13,
+      "skip": 1,
+      "warn": 0
+    }
+  },
+  "receipts": [
+    {
+      "label": "Pool created",
+      "signature": "5yXLsjvzvq5obj9PZwLrW6T8FKyBDC4XvupXpmsbvJBgFptMBbVnmZfVvSzpeXMA79zVUJytBRjGoPPi1YDMyJe3",
+      "slot": 536898658,
+      "detail": "1,000 DEMO + 0.05 wSOL"
+    },
+    {
+      "label": "Listed on Pipeline",
+      "signature": "2Tbh5Dd5mqee9MDgobFkvegj24gWxSLmcvV42dhu7xz6s1kmmgfpFRfaMzxkLYU43dV3UGejEQvTfHujZVdoEaqT",
+      "slot": 536898665,
+      "detail": "Both fee accounts initialized"
+    },
+    {
+      "label": "Direct swap",
+      "signature": "5wy8zBMjCManujbBLia5E5Co1LoQEizPnp3sMJTcEQFf9gMP4vaY8Xes2LoAsqUFEycZv3zG9z1K8JmGjXtPof8m",
+      "slot": 536898775,
+      "detail": "0.001 wSOL → 19.550169 DEMO"
+    },
+    {
+      "label": "Via Pipeline",
+      "signature": "2Wbc9h79h2hMgm4JmroxW34YDyVa3Ke7EzdFYp1wQsQoHmrYt9jZJDZ728aQX5Ykgg6GzRbZTYApGUPbyvtRyXQv",
+      "slot": 536898782,
+      "detail": "19.550169 DEMO → 0.000991522 wSOL"
+    },
+    {
+      "label": "Via Pipeline · reverse",
+      "signature": "3zq3q88WsLE1Cekk4nzBGks1joEA6Co3thmmd18zaNZ5T1aUZUr64r9q766eLYcpAfD12JjkKfiSjhtGGPPkQb1y",
+      "slot": 536898789,
+      "detail": "0.00050125 wSOL → 9.87158 DEMO"
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+<div class="pl">
+  <div class="pl-stage">
+    <div class="pl-intro">
+      <div class="pl-badges"><span>Solana devnet</span> Read-only demo</div>
+      <h1>Lean AMM v2 <br>on <em>Pipeline</em></h1>
+      <p>Both routes draw from one Lean pool and pay its 0.3% fee. Pipeline charges an extra 0.25% in wSOL.</p>
+
+      <div class="pl-routes">
+        <div class="pl-paths">
+          <div><b>Direct</b><span>0.3% pool fee</span></div>
+          <div><b>Via Pipeline</b><span>+0.25% router fee</span></div>
+        </div>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M0 1H17C46 1 41 50 70 50M0 99H17C46 99 41 50 70 50H100" vector-effect="non-scaling-stroke"/>
+          <path d="M88 43L96 50 88 57" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <a id="plPool" class="pl-pool" target="_blank" rel="noopener noreferrer">
+          <img src="/s/logo.svg" width="31" height="31" alt="">
+          <b id="plPair">Lean AMM v2</b>
+          <span>Shared pool ↗</span>
+        </a>
+      </div>
+    </div>
+
+    <section class="card swap" aria-labelledby="plTitle">
+      <div class="swap-head">
+        <h2 id="plTitle">Pipeline quote</h2>
+        <span id="plSource">Solana devnet</span>
+      </div>
+      <div class="box">
+        <label for="plInput">Exact input to pool</label>
+        <div class="row">
+          <input id="plInput" class="amt" inputmode="decimal" autocomplete="off" maxlength="24" aria-describedby="plStatus" placeholder="0" disabled>
+          <span id="plFrom" class="tok"></span>
+        </div>
+      </div>
+      <div class="flip">
+        <button id="plFlip" type="button" aria-label="Reverse quote direction" title="Reverse quote direction" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4v16m-5-5 5 5 5-5m4 5V4m-5 5 5-5 5 5"/></svg>
+        </button>
+      </div>
+      <div class="box">
+        <span class="lab">Output after fees</span>
+        <div class="row">
+          <output id="plOutput" class="amt" for="plInput" aria-label="Estimated output">—</output>
+          <span id="plTo" class="tok"></span>
+        </div>
+      </div>
+      <dl class="pl-fees">
+        <div><dt>Pool fee</dt><dd>0.3% included</dd></div>
+        <div><dt>Pipeline fee · 0.25%</dt><dd id="plFee">—</dd></div>
+        <div><dt>Total spend</dt><dd id="plSpend">—</dd></div>
+      </dl>
+      <p id="plSide"></p>
+      <button type="button" id="plQuote" class="go" disabled>Get quote</button>
+      <div class="pl-info">
+        <span id="plStatus" role="status">Loading example…</span>
+        <button type="button" id="plReset" hidden>Use example</button>
+        <a id="plApi" aria-label="Request this quote from the Pipeline API" target="_blank" rel="noopener noreferrer" hidden>API ↗</a>
+      </div>
+      <noscript>Enable JavaScript for quotes or <a href="/s/pipeline-demo.json">open the recorded data</a>.</noscript>
+    </section>
+  </div>
+
+  <div class="pl-records">
+    <section class="card" aria-labelledby="plHistory">
+      <div class="pl-row">
+        <h2 id="plHistory">Devnet transactions</h2>
+        <a id="plTrades" target="_blank" rel="noopener noreferrer" hidden>Routed trades ↗</a>
+      </div>
+      <p>Open a transaction in Solana Explorer to inspect the instructions and token transfers.</p>
+      <ul id="plReceipts"></ul>
+    </section>
+    <div class="pl-side">
+      <section class="card" aria-labelledby="plCheckTitle">
+        <div class="pl-row">
+          <h2 id="plCheckTitle">Pipeline checks</h2>
+          <a id="plReport" target="_blank" rel="noopener noreferrer" hidden>Latest report ↗</a>
+        </div>
+        <p id="plChecked"></p>
+        <dl id="plChecks"></dl>
+        <p>Pipeline tested a copy of the market at this slot. It skipped the exact-output refund check because this pool accepts exact input only.</p>
+      </section>
+      <section class="card" aria-labelledby="plAddressTitle">
+        <div class="pl-row">
+          <h2 id="plAddressTitle">Devnet accounts</h2>
+          <a id="plMarket" target="_blank" rel="noopener noreferrer" hidden>Market data ↗</a>
+        </div>
+        <p>DEMO is a test token. Here wSOL is wrapped devnet SOL.</p>
+        <dl id="plAccounts"></dl>
+      </section>
+    </div>
+  </div>
+  <div class="pl-links">
+    <a href="/s/Lean-Pipeline.mp4" target="_blank" rel="noopener noreferrer">Watch the swaps (28s) ↗</a>
+    <a href="/s/Lean-Pipeline.mp4" download="Lean-Pipeline.mp4">Download MP4 (9.6 MB) ↓</a>
+    <a href="https://github.com/Lean-Client/lean-amm/tree/main/integrations/pipeline" target="_blank" rel="noopener noreferrer">Integration source ↗</a>
+    <a href="https://github.com/Lean-Client/lean-amm/blob/main/integrations/pipeline/Accounting.lean" target="_blank" rel="noopener noreferrer">Lean accounting proofs ↗</a>
+    <a href="/s/pipeline-demo.json" target="_blank" rel="noopener noreferrer">Demo data ↗</a>
+  </div>
+</div>

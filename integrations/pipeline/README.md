@@ -5,6 +5,22 @@ The strategy is written in Lean 4 and compiled to Solana sBPF v3. The test suite
 
 The [separate devnet strategy](https://explorer.solana.com/address/E8gMMeD23GP9gQgHi38uHiNVkuFkBWh5AtzdhXbLQoC1?cluster=devnet) is upgradeable. It was [deployed at slot 536897809](https://explorer.solana.com/tx/5P6nNHXN9qz1X7zN99kkGnU3yPex6nFu6FvccFPe47bpBCaF3Se2QUrypT7U3o3fQKnVo3YxysZvzPWc8rB9Q6Ub?cluster=devnet) and verified byte for byte. The fee destination matches Lean v2 on devnet. Existing Lean deployments and liquidity are unchanged. DEMO is a test token.
 
+## Try the devnet market
+
+[Request a live quote](https://leanclient.app/pipeline) without connecting a wallet. The [Pipeline market](https://pipeline-devnet.up.railway.app/v1/markets/BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r) points to the same [Lean pool](https://explorer.solana.com/address/FchHhMXdYpYabCi7STzQy8SdGXZjQVezbWpJAEmU1tZn?cluster=devnet) used by direct swaps. The 1,000 DEMO supply was minted with six decimals and the mint authority was revoked. The original funding and three finalized swaps are below. The table shows trader amounts including router fees and excludes Solana network fees.
+
+| Transaction | Devnet slot | Result |
+| --- | --- | --- |
+| [Pool created](https://explorer.solana.com/tx/5yXLsjvzvq5obj9PZwLrW6T8FKyBDC4XvupXpmsbvJBgFptMBbVnmZfVvSzpeXMA79zVUJytBRjGoPPi1YDMyJe3?cluster=devnet) | 536898658 | 1,000 DEMO + 0.05 wSOL |
+| [Listed on Pipeline](https://explorer.solana.com/tx/2Tbh5Dd5mqee9MDgobFkvegj24gWxSLmcvV42dhu7xz6s1kmmgfpFRfaMzxkLYU43dV3UGejEQvTfHujZVdoEaqT?cluster=devnet) | 536898665 | Both fee accounts initialized |
+| [Direct swap](https://explorer.solana.com/tx/5wy8zBMjCManujbBLia5E5Co1LoQEizPnp3sMJTcEQFf9gMP4vaY8Xes2LoAsqUFEycZv3zG9z1K8JmGjXtPof8m?cluster=devnet) | 536898775 | 0.001 wSOL → 19.550169 DEMO |
+| [Via Pipeline](https://explorer.solana.com/tx/2Wbc9h79h2hMgm4JmroxW34YDyVa3Ke7EzdFYp1wQsQoHmrYt9jZJDZ728aQX5Ykgg6GzRbZTYApGUPbyvtRyXQv?cluster=devnet) | 536898782 | 19.550169 DEMO → 0.000991522 wSOL |
+| [Via Pipeline · reverse](https://explorer.solana.com/tx/3zq3q88WsLE1Cekk4nzBGks1joEA6Co3thmmd18zaNZ5T1aUZUr64r9q766eLYcpAfD12JjkKfiSjhtGGPPkQb1y?cluster=devnet) | 536898789 | 0.00050125 wSOL → 9.87158 DEMO |
+
+The second swap returned 991,522 lamports of wSOL after a 2,486 lamport router fee. In the reverse direction the trader spent 500,000 lamports on the pool and 1,250 on the router. [Pipeline's trade feed](https://pipeline-devnet.up.railway.app/v1/markets/BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r/trades) contains the routed swaps. The direct swap appears on Solana only.
+
+At slot 536898847, the [hosted checker](https://pipeline-devnet.up.railway.app/v1/markets/BSGbTPpDnrBk4W2QdDpgmmQAHgknDzo9gXA5ppUAYK6r/checks) passed 13 checks and skipped the exact-output refund check. The [snapshot](../../web/src/pipeline-demo.json) records both example quotes, the checker hashes and the receipts. The deployed strategy and router are upgradeable. Check the current versions before relying on these results.
+
 ## Client
 
 [client.mjs](client.mjs) builds unsigned instructions and computes integer quotes for the 30 basis point DEMO pair. Call `makeClient(web3)` with `@solana/web3.js` v1. Validate program hashes, pool ownership, mint and vault bindings, spend limits, activation, transfer state and fee coverage independently. Compare net receipts with a simulated transaction before signing. To run the builder tests after installing the web dependencies, use `node --test client.test.mjs` in this directory.

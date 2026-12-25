@@ -130,7 +130,7 @@ for (const page of ["docs", "agents"]) {
 await bundle("src/guide.js", "dist/guide.js");
 for (const f of ["guide.js","guide.css","agents.css"]) await copyFile(join("dist",f),join("dist","s",f));
 
-// The two read-only dashboards share navigation with the main app but never
+// The read-only dashboards share navigation with the main app but never
 // load its wallet, trading client or RPC settings.
 async function dashboard(page, title, desc, folder = "") {
   const masthead = header
@@ -143,7 +143,12 @@ async function dashboard(page, title, desc, folder = "") {
     .replace(`data-view="${page}"`, `aria-current="page" data-view="${page}"`)
     .replace('>Lean AMM</span>', '>Lean Client</span>')
     .replace('aria-label="Lean AMM home"', 'aria-label="Lean Client home"');
-  let html = masthead + await read(folder + page + ".html") +
+  const social = page === "pipeline" ? `
+<meta property="og:url" content="https://leanclient.app/pipeline">
+<meta property="og:image" content="https://leanclient.app/s/pipeline-cover.png">
+<meta property="og:image:alt" content="Direct and Pipeline trades reach the same Lean AMM v2 pool on Solana devnet.">
+<meta name="twitter:card" content="summary_large_image">` : "";
+  let html = masthead.replace("</head>", social + "</head>") + await read(folder + page + ".html") +
     `</main>\n${footer}<script type="module" src="/s/${page}.js"></script></body></html>\n`;
   for (const f of shared) html = html.replaceAll('="'+f+'"','="/s/'+f+'"');
   await writeFile(`dist/${page}.html`, clientLinks(html).replace('</head>',
@@ -155,3 +160,8 @@ await dashboard("revenue", "Revenue &amp; buybacks · Lean Client",
   "Track Lean AMM v2 and Fair Launch protocol fees, LEAN purchases and finalized transactions on Solana.");
 await dashboard("farms", "Lean Farms · Lean Client",
   "Inspect Solana farms, review proof coverage and preview supported deposits and exits with Lean MCP.", "src/");
+await dashboard("pipeline", "Lean AMM v2 on Pipeline · Solana devnet",
+  "Preview a Pipeline quote in either direction and inspect the shared Lean AMM v2 pool, checks and devnet transactions.", "src/");
+for (const asset of ["pipeline-demo.json", "pipeline-cover.png", "Lean-Pipeline.mp4"]) {
+  await copyFile("src/" + asset, "dist/s/" + asset);
+}
