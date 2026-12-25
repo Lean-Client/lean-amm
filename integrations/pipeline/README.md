@@ -1,9 +1,13 @@
 # Lean AMM v2 on Pipeline
 
-Local prototype for the [Pipeline v1 strategy interface](https://github.com/MetalLegBob/pipeline/blob/dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14/docs/STRATEGY-GUIDE.md).
-The strategy is written in Lean 4 and compiled to Solana sBPF v3. The test suite loads both compiled programs into LiteSVM. All pools, signers, trades and fees in this demo exist only inside the simulator.
+Solana devnet integration for the [Pipeline v1 strategy interface](https://github.com/MetalLegBob/pipeline/blob/dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14/docs/STRATEGY-GUIDE.md).
+The strategy is written in Lean 4 and compiled to Solana sBPF v3. The test suite loads both compiled programs into LiteSVM. The offline tests use simulated signers and token balances.
 
-**Keep this binary local.** Its protocol fee recipient is a test constant and its registration URL is a placeholder. No existing deployment or pool is changed by this build.
+The [separate devnet strategy](https://explorer.solana.com/address/E8gMMeD23GP9gQgHi38uHiNVkuFkBWh5AtzdhXbLQoC1?cluster=devnet) is upgradeable. It was [deployed at slot 536897809](https://explorer.solana.com/tx/5P6nNHXN9qz1X7zN99kkGnU3yPex6nFu6FvccFPe47bpBCaF3Se2QUrypT7U3o3fQKnVo3YxysZvzPWc8rB9Q6Ub?cluster=devnet) and verified byte for byte. The fee destination matches Lean v2 on devnet. Existing Lean deployments and liquidity are unchanged. DEMO is a test token.
+
+## Client
+
+[client.mjs](client.mjs) builds unsigned instructions and computes integer quotes for the 30 basis point DEMO pair. Call `makeClient(web3)` with `@solana/web3.js` v1. Validate program hashes, pool ownership, mint and vault bindings, spend limits, activation, transfer state and fee coverage independently. Compare net receipts with a simulated transaction before signing. To run the builder tests after installing the web dependencies, use `node --test client.test.mjs` in this directory.
 
 ## How it works
 
@@ -38,15 +42,15 @@ Use Lean 4.36.0, Rust 1.97.1, Python 3, Bash, patch, GNU coreutils and Git. Pre-
 | --- | --- |
 | Pipeline | [dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14](https://github.com/MetalLegBob/pipeline/commit/dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14) |
 | lean-svm | [0b534f9df7dbb53c39579a1c89f827b26ae20e42](https://github.com/aeyakovenko/lean-svm/commit/0b534f9df7dbb53c39579a1c89f827b26ae20e42) |
-| Lean v2 | Local v2 revision `5d10bef3c87aeb5670bf4b17448f725541d351f1`. Only the eleven files in [v2.sha256](v2.sha256) are used. The source bundle includes them under `v2-source`. |
+| Lean v2 | Use the [published v2 source archive](https://proofs.leanclient.app/amm-evidence/lean-amm-v2-487a7a9b77bd-d2997fd3f6e6ad27.tar.gz) and [archive checksum](../../verification/v2/README.md). Only the eleven files in [v2.sha256](v2.sha256) are used. |
 | Router | Build only `programs/pipeline/Cargo.toml` at the pinned checkout with cargo-build-sbf 4.6.0, platform tools v1.58 and architecture v3. Provide the resulting `pipeline.so` to the replay. |
 
-From this directory, set paths to the two Git checkouts and the release source. The bundle includes a copy of the Lean sources. With Cargo dependencies cached, the following command runs locally.
+From this directory, set paths to the two Git checkouts and the release source. With Cargo dependencies cached, the following command runs locally.
 
 ```bash
 export PIPELINE_REPO=/path/to/pipeline
 export LEAN_SVM_REPO=/path/to/lean-svm
-export LEAN_V2_SOURCE="$PWD/v2-source"
+export LEAN_V2_SOURCE="/path/to/lean-amm-v2-487a7a9b77bd-d2997fd3f6e6ad27"
 export PIPELINE_SO="$PIPELINE_REPO/programs/target/deploy/pipeline.so"
 ./replay.sh
 ```
@@ -56,6 +60,6 @@ The script exports clean source trees into a fresh directory and applies the sys
 | File | Full SHA-256 |
 | --- | --- |
 | `pipeline.so` | `6853954e502ea682dbce688f1cab2eb05f7b44974530558e39bb4a182c6c512d` |
-| `lean_pipeline.so` | `0adbd728b7f4eabfa6e49e91bbea547cd23fa31a21a035425a696e29c39ec0ee` |
+| `lean_pipeline.so` | `ca6bcbcb5fc73584e52bf353d371549d7c84dec3a2eaa919cd9bcd4f219ba580` |
 
-The checker trims trailing zeros before computing executable hashes. Replay checks those separately against its JSON report. The router executable hash agrees with [Pipeline's published v0.7.1 hash](https://github.com/MetalLegBob/pipeline/blob/dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14/docs/VERIFICATION.md). A future public test should verify the then-current router, prepare a devnet fee recipient, repeat the checks with that configuration, and publish accurate strategy metadata.
+The checker trims trailing zeros before computing executable hashes. Replay checks those separately against its JSON report. The router executable hash agrees with [Pipeline's published v0.7.1 hash](https://github.com/MetalLegBob/pipeline/blob/dd2dcb0188f3b04ebfe13ea194d188bae0f1ce14/docs/VERIFICATION.md).

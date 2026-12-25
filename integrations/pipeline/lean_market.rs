@@ -525,8 +525,8 @@ fn native_lp_and_routed_trades_share_the_same_books() {
     assert_eq!(word(&before, 264) - word(&after, 264), claimed);
     assert_eq!(word(&after, 280), word(&before, 280));
 
-    // ClaimProtocol may only pay the test recipient pinned by this Lean build.
-    let protocol_owner = Pubkey::new_from_array([88; 32]);
+    // ClaimProtocol may only pay the devnet recipient pinned by this Lean build.
+    let protocol_owner = client::pubkey!("GS9oLBwqu8FQg6Jcq3EVHYUfXRspguijXy2m8bpYPHq8");
     let recipient = env.create_ata(&protocol_owner, &pool.mints[1], &TOKEN);
     let claim = |dest| Instruction {
         program_id: LEAN,

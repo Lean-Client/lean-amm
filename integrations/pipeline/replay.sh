@@ -59,7 +59,7 @@ if set(axioms) != {"exactCredit", "noHiddenDeficit", "prefundedBooks"} or any(
     raise SystemExit("unexpected proof dependencies")
 PY
 run_lean exe lean-svm build Pipeline Pipeline.entrypoint -o "$LEAN_PIPELINE_SO"
-printf '%s  %s\n' '0adbd728b7f4eabfa6e49e91bbea547cd23fa31a21a035425a696e29c39ec0ee' "$LEAN_PIPELINE_SO" | sha256sum -c -
+printf '%s  %s\n' 'ca6bcbcb5fc73584e52bf353d371549d7c84dec3a2eaa919cd9bcd4f219ba580' "$LEAN_PIPELINE_SO" | sha256sum -c -
 cd "$dest/router"
 nice -n 15 cargo test --offline --locked -p pipeline-tests --test lean_market -- \
     --nocapture --test-threads=1 | tee "$dest/tests.txt"

@@ -1,7 +1,7 @@
 import LeanAmmV2.Program
 
 /-!
-Local-only, exact-in Pipeline strategy. The program owns a v2 pool and its
+Solana devnet, exact-in Pipeline strategy. The program owns a v2 pool and its
 positions. Open an ordinary v2 pool and use register_existing_market. Both
 entry paths trade against the same reserves and accrue to the same positions.
 -/
@@ -190,14 +190,13 @@ never part of the price. Guard each subtraction before executing it. -/
   SolanaM.require (after >= before && after - before == out) E.slippage
   if aToB then requireSolvent d input output else requireSolvent d output input
 
-/-- Local test only. 0x58 repeated is a synthetic fee recipient. -/
+/-- Devnet build. Fee destination is the v2 devnet recipient. -/
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, pid) ← Input.parseIxOnly input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData
   if (← loadU8 ix.ptr 0) <= 8 then
     if (← loadU8 ix.ptr 0) == 0 then opening a0 ix.ptr ix.len n
-    let testDest : UInt64 := 0x5858585858585858
-    run testDest testDest testDest testDest input
+    run 0x8b731813e1c550e5 0xfdba883773c9c07b 0xec71ae4a0f882215 0xe75d9b14ede2ffcf input
   else
     SolanaM.require (ix.len >= 8 && n > 0) Err.invalidInstructionData
     let tag ← loadU64 ix.ptr 0

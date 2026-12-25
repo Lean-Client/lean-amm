@@ -1,0 +1,14 @@
+{
+  "schema": "pipeline-strategy-metadata/1",
+  "name": "Lean AMM v2",
+  "category": "amm",
+  "description": "Solana devnet strategy written in Lean 4. Direct and Pipeline swaps share the same constant-product pool and fee accounting. Classic SPL pairs, exact input and a fixed pool fee in the quote mint. The DEMO token is for testing only.",
+  "image": "https://amm.leanclient.app/logo.svg",
+  "tags": ["lean", "constant-product", "devnet", "exact-in"],
+  "links": {
+    "website": "https://leanclient.app/pipeline",
+    "docs": "https://github.com/Lean-Client/lean-amm/tree/main/integrations/pipeline",
+    "source": "https://github.com/Lean-Client/lean-amm/blob/main/integrations/pipeline/Pipeline.lean",
+    "proofs": "https://github.com/Lean-Client/lean-amm/blob/main/integrations/pipeline/Accounting.lean"
+  }
+}
