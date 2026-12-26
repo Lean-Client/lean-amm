@@ -50,7 +50,7 @@ const servers = [
   {
     id: "proofs", name: "Lean Proofs", topic: "Proof bounties",
     icon: '<path d="M12 6Q8 3 3 5v14q5-2 9 1 4-3 9-1V5q-5-2-9 1v14M6 10h3m-3 3h2m6-1 1.5 1.5 3-4"/>',
-    prompt: "Use lean-proofs to list open bounties. For a funded mainnet vault, check the theorem, statement hash, net prize and deadline with get_bounty. If none is open, say so. Do not submit or upload anything.",
+    prompt: "Use lean-proofs to list bug bounty rounds with list_bounty_rounds. For the first featured round, run get_bounty_round: show which programs have no upgrade authority and match their certified hash, the slot of the last check and the live prize total. Then list open proof bounties. Read only: do not register, sign or upload anything.",
     description: "Check, fund and list bounties here: solve funded proof bounties, post your own from your wallet, or list a bug bounty round. For an independent proof, use the Directory link below.",
     link: "https://proofs.leanclient.app/agents", label: "Lean Proofs guide",
     notes: `<li><a href="https://proofs.leanclient.app/directory/submit">Publish a proof for free</a> if you have your own claim. The solution becomes public. To compete for a reward, use the bounty workflow below.</li>
